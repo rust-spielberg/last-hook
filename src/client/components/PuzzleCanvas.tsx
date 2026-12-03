@@ -32,6 +32,15 @@ type PlankEntry = {
   cleared: boolean;
 };
 
+type ScrewFlight = {
+  pinId: string;
+  fromSocket: PuzzleSocket;
+  toSocket: PuzzleSocket;
+  startedAt: number;
+  durationMs: number;
+  prevPos: { x: number; y: number };
+};
+
 type ScrewEntry = {
   pinId: string;
   socketId: string;
@@ -115,6 +124,8 @@ export const PuzzleCanvas = ({
   const screwsRef = useRef(new Map<string, ScrewEntry>());
   const socketMeshesRef = useRef<THREE.Mesh[]>([]);
   const blockedPulseRef = useRef<Map<string, number>>(new Map());
+  const flightRef = useRef<ScrewFlight | null>(null);
+  const onSocketDropRef = useRef(onSocketDrop);
   const pinsRef = useRef(pins);
   const clearedRef = useRef(clearedPieceIds);
   const selectedRef = useRef(selectedPinId);
@@ -158,16 +169,24 @@ export const PuzzleCanvas = ({
   }, []);
 
   const detachScrewFromSocket = useCallback((screw: ScrewEntry, engine: Matter.Engine) => {
+    const beforeCount = engine.world.constraints.length;
     for (const constraint of screw.constraints) {
       Matter.Composite.remove(engine.world, constraint);
     }
     screw.constraints = [];
     screw.body.collisionFilter.mask = 0;
     syncPlankStaticStates(engine);
+    console.info('[LastHook] detachScrewFromSocket', {
+      pinId: screw.pinId,
+      fromSocketId: screw.socketId,
+      constraintsBefore: beforeCount,
+      constraintsAfterDetach: engine.world.constraints.length,
+    });
   }, [syncPlankStaticStates]);
 
   const attachScrewToSocket = useCallback(
     (screw: ScrewEntry, targetSocket: PuzzleSocket, engine: Matter.Engine) => {
+      const beforeCount = engine.world.constraints.length;
       screw.socketId = targetSocket.id;
       screw.mesh.position.set(targetSocket.x, -targetSocket.y, 38);
       Matter.Body.setPosition(screw.body, { x: targetSocket.x, y: targetSocket.y });
@@ -198,6 +217,12 @@ export const PuzzleCanvas = ({
         }
       }
       syncPlankStaticStates(engine);
+      console.info('[LastHook] attachScrewToSocket', {
+        pinId: screw.pinId,
+        targetSocketId: targetSocket.id,
+        constraintsBefore: beforeCount,
+        constraintsAfterAttach: engine.world.constraints.length,
+      });
     },
     [syncPlankStaticStates]
   );
@@ -208,6 +233,7 @@ export const PuzzleCanvas = ({
     selectedRef.current = selectedPinId;
     puzzleRef.current = puzzle;
     onFallRef.current = onPieceFall;
+    onSocketDropRef.current = onSocketDrop;
 
     const engine = engineRef.current;
     if (!engine) return;
@@ -226,7 +252,7 @@ export const PuzzleCanvas = ({
       screw.mesh.position.z = isSelected ? 46 : 38;
       screw.ringMesh.visible = isSelected;
     }
-  }, [pins, clearedPieceIds, selectedPinId, puzzle, onPieceFall, attachScrewToSocket, detachScrewFromSocket]);
+  }, [pins, clearedPieceIds, selectedPinId, puzzle, onPieceFall, onSocketDrop, attachScrewToSocket, detachScrewFromSocket]);
 
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
@@ -266,7 +292,11 @@ export const PuzzleCanvas = ({
     socketGeo.rotateX(Math.PI / 2);
     const hitTargetGeo = new THREE.CylinderGeometry(22, 22, 4, 24);
     hitTargetGeo.rotateX(Math.PI / 2);
-    const hitTargetMat = new THREE.MeshBasicMaterial({ visible: false });
+    const hitTargetMat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
     const nextSocketMeshes: THREE.Mesh[] = [];
     for (const socket of puzzle.sockets) {
       const mat = new THREE.MeshStandardMaterial({ color: 0x17120e, roughness: 0.6, metalness: 0.3 });
@@ -435,6 +465,68 @@ export const PuzzleCanvas = ({
         }
       }
 
+      const flight = flightRef.current;
+      if (flight) {
+        const screw = screwsRef.current.get(flight.pinId);
+        const t = Math.min(1, (now - flight.startedAt) / flight.durationMs);
+        const currPos = {
+          x: flight.fromSocket.x + (flight.toSocket.x - flight.fromSocket.x) * t,
+          y: flight.fromSocket.y + (flight.toSocket.y - flight.fromSocket.y) * t,
+        };
+        if (t < 1) {
+          flight.prevPos = currPos;
+          if (screw) {
+            screw.mesh.position.set(currPos.x, -currPos.y, 44);
+          }
+          console.info('[LastHook] flight progress', {
+            pinId: flight.pinId,
+            t: Number(t.toFixed(2)),
+            pos: currPos,
+          });
+        } else {
+          const activePlanks: PlankCollider[] = [];
+          for (const entry of planksRef.current.values()) {
+            if (entry.cleared) continue;
+            activePlanks.push({
+              id: entry.piece.id,
+              x: entry.body.position.x,
+              y: entry.body.position.y,
+              angle: entry.body.angle,
+              length: entry.piece.length,
+              width: entry.piece.width,
+              layer: entry.piece.layer,
+              holeLocalOffsets: entry.piece.holeLocalOffsets,
+            });
+          }
+          const arrivalObstructed = isSocketObstructed(flight.toSocket, activePlanks);
+          console.info('[LastHook] flight arrival validation', {
+            pinId: flight.pinId,
+            toSocketId: flight.toSocket.id,
+            arrivalObstructed,
+          });
+          flightRef.current = null;
+          if (arrivalObstructed) {
+            console.info('[LastHook] flight cancelled at arrival: destination obstructed', {
+              pinId: flight.pinId,
+              toSocketId: flight.toSocket.id,
+            });
+            if (screw) {
+              screw.mesh.position.set(flight.fromSocket.x, -flight.fromSocket.y, 38);
+              screw.ringMesh.visible = false;
+            }
+            blockedPulseRef.current.set(flight.toSocket.id, now);
+            sound.play('deadlock');
+          } else {
+            console.info('[LastHook] committing onSocketDrop', {
+              pinId: flight.pinId,
+              toSocketId: flight.toSocket.id,
+            });
+            sound.play('lock');
+            onSocketDropRef.current(flight.toSocket.id);
+          }
+        }
+      }
+
       renderer.render(scene, camera);
       frame = window.requestAnimationFrame(animate);
     };
@@ -490,7 +582,9 @@ export const PuzzleCanvas = ({
         candidate.socketId === hitSocketId &&
         candidate.pieceIds.some((pieceId) => active.has(pieceId))
     );
+    if (flightRef.current) return;
     if (pin) {
+      console.info('[LastHook] screw selected', { pinId: pin.id, socketId: pin.socketId });
       onPinSelect(pin.id);
       sound.play('lift');
       return;
@@ -499,13 +593,44 @@ export const PuzzleCanvas = ({
     if (selectedPinId) {
       const occupied = new Set(pins.map((candidate) => candidate.socketId));
       const targetSocket = puzzle.sockets.find((s) => s.id === hitSocketId && !occupied.has(s.id));
-      if (!targetSocket) return;
+      console.info('[LastHook] destination clicked', {
+        hitSocketId,
+        occupied: occupied.has(hitSocketId),
+      });
+      if (!targetSocket) {
+        console.info('[LastHook] destination rejected: socket occupied or missing', { hitSocketId });
+        return;
+      }
+      const selectedPin = pins.find((p) => p.id === selectedPinId);
+      const fromSocket = selectedPin
+        ? puzzle.sockets.find((s) => s.id === selectedPin.socketId)
+        : undefined;
+      if (!selectedPin || !fromSocket) {
+        console.info('[LastHook] destination rejected: missing selectedPin or fromSocket', {
+          selectedPinId,
+        });
+        return;
+      }
       if (isSocketBlocked(targetSocket)) {
+        console.info('[LastHook] destination rejected: socket obstructed by solid plank', {
+          targetSocketId: targetSocket.id,
+        });
         blockedPulseRef.current.set(targetSocket.id, performance.now());
         sound.play('deadlock');
       } else {
-        onSocketDrop(targetSocket.id);
-        sound.play('lock');
+        console.info('[LastHook] flight start', {
+          pinId: selectedPin.id,
+          fromSocketId: fromSocket.id,
+          toSocketId: targetSocket.id,
+        });
+        flightRef.current = {
+          pinId: selectedPin.id,
+          fromSocket,
+          toSocket: targetSocket,
+          startedAt: performance.now(),
+          durationMs: 180,
+          prevPos: { x: fromSocket.x, y: fromSocket.y },
+        };
       }
     }
   };

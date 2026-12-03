@@ -67,4 +67,27 @@ describe('screwCollision', () => {
     const upper = basePlank({ id: 'high', layer: 2, x: 200, y: 180, holeLocalOffsets: [] });
     assert.equal(isSocketObstructed({ x: 200, y: 180 }, [lower, upper]), true);
   });
+
+  it('K: Plank swinging into screw trajectory during animation blocks the swept segment', () => {
+    const from = { x: 150, y: 180 };
+    const to = { x: 250, y: 180 };
+    const plankBeforeSwing = basePlank({ x: 200, y: 240, holeLocalOffsets: [] });
+    assert.equal(isScrewPathObstructed(from, to, [plankBeforeSwing]), false);
+    const plankSwungIntoPath = basePlank({ x: 200, y: 180, holeLocalOffsets: [] });
+    assert.equal(isScrewPathObstructed(from, to, [plankSwungIntoPath]), true);
+  });
+
+  it('L: Screw crossing a plank through a genuine hole is allowed', () => {
+    const plankWithHole = basePlank({
+      x: 200,
+      y: 180,
+      width: 12,
+      holeLocalOffsets: [{ x: 0, y: 0 }],
+      holeRadius: 12,
+    });
+    assert.equal(
+      isScrewPathObstructed({ x: 196, y: 180 }, { x: 204, y: 180 }, [plankWithHole]),
+      false
+    );
+  });
 });
