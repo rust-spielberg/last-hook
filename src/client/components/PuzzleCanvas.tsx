@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
+import * as THREE from 'three';
 import Matter from 'matter-js';
-import type { PinState, Puzzle, PuzzleSocket } from '../../shared/types';
+import type { PinState, Puzzle, PuzzlePiece, PuzzleSocket } from '../../shared/types';
 import { LOGICAL_HEIGHT, LOGICAL_WIDTH } from '../../shared/puzzleGenerator';
+import { isSocketObstructed, type PlankCollider } from '../../shared/screwCollision';
 import { sound } from '../utils/sound';
 
 type Props = {
@@ -16,26 +18,90 @@ type Props = {
   onPieceFall: (pieceId: string) => void;
   onDeadlockChange: (deadlocked: boolean) => void;
 };
-type Particle = { x: number; y: number; vx: number; vy: number; life: number };
-type PinAnimation = { from: PuzzleSocket; to: PuzzleSocket; startedAt: number };
-const HIT_RADIUS = 22;
-const FALL_THRESHOLD = 420;
-const BOARD_INNER_LEFT = 18;
-const BOARD_INNER_TOP = 18;
-const BOARD_INNER_WIDTH = LOGICAL_WIDTH - 36;
-const BOARD_INNER_HEIGHT = LOGICAL_HEIGHT - 36;
-const setBodyCollisionMask = (body: Matter.Body, mask: number): void => {
-  body.parts.forEach((part) => {
-    part.collisionFilter.mask = mask;
-  });
+
+const PLANK_GROUP = -1;
+const SCREW_CATEGORY = 0x0002;
+const PLANK_CATEGORY = 0x0004;
+const SNAP_TOLERANCE = 15;
+const PLANK_DEPTH = 8;
+
+type PlankEntry = {
+  piece: PuzzlePiece;
+  body: Matter.Body;
+  mesh: THREE.Mesh;
+  cleared: boolean;
 };
 
-const boardPoint = (canvas: HTMLCanvasElement, clientX: number, clientY: number) => {
-  const rect = canvas.getBoundingClientRect();
-  return {
-    x: ((clientX - rect.left) / rect.width) * LOGICAL_WIDTH,
-    y: ((clientY - rect.top) / rect.height) * LOGICAL_HEIGHT,
-  };
+type ScrewEntry = {
+  pinId: string;
+  socketId: string;
+  body: Matter.Body;
+  mesh: THREE.Group;
+  ringMesh: THREE.Mesh;
+  constraints: Matter.Constraint[];
+};
+
+const createGrommetAssets = (outerRadius: number, ringWidth: number, depth: number) => {
+  const shape = new THREE.Shape();
+  shape.absarc(0, 0, outerRadius, 0, Math.PI * 2, false);
+  const hole = new THREE.Path();
+  hole.absarc(0, 0, Math.max(1, outerRadius - ringWidth), 0, Math.PI * 2, true);
+  shape.holes.push(hole);
+  const geometry = new THREE.ExtrudeGeometry(shape, {
+    depth: depth + 1,
+    bevelEnabled: true,
+    bevelSize: 0.6,
+    bevelThickness: 0.6,
+    bevelSegments: 2,
+    curveSegments: 24,
+  });
+  geometry.translate(0, 0, -(depth + 1) / 2);
+  const material = new THREE.MeshStandardMaterial({
+    color: 0xd4a557,
+    metalness: 0.85,
+    roughness: 0.25,
+  });
+  return { geometry, material };
+};
+
+const createPlankGeometry = (piece: PuzzlePiece, depth: number): THREE.ExtrudeGeometry => {
+  const w = piece.length;
+  const h = piece.width;
+  const shape = new THREE.Shape();
+
+  if (piece.shape === 'STRAIGHT') {
+    const r = Math.min(5, h / 2);
+    shape.moveTo(-w / 2 + r, -h / 2);
+    shape.lineTo(w / 2 - r, -h / 2);
+    shape.quadraticCurveTo(w / 2, -h / 2, w / 2, -h / 2 + r);
+    shape.lineTo(w / 2, h / 2 - r);
+    shape.quadraticCurveTo(w / 2, h / 2, w / 2 - r, h / 2);
+    shape.lineTo(-w / 2 + r, h / 2);
+    shape.quadraticCurveTo(-w / 2, h / 2, -w / 2, h / 2 - r);
+    shape.lineTo(-w / 2, -h / 2 + r);
+    shape.quadraticCurveTo(-w / 2, -h / 2, -w / 2 + r, -h / 2);
+  } else {
+    shape.moveTo(-w / 2, 0);
+    shape.bezierCurveTo(-w * 0.25, -h * 0.85, w * 0.25, -h * 0.85, w / 2, 0);
+    shape.bezierCurveTo(w * 0.25, h * 0.85, -w * 0.25, h * 0.85, -w / 2, 0);
+  }
+
+  for (const hole of piece.holeLocalOffsets) {
+    const holePath = new THREE.Path();
+    holePath.absarc(hole.x, -hole.y, 12, 0, Math.PI * 2, true);
+    shape.holes.push(holePath);
+  }
+
+  const geometry = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: true,
+    bevelSize: 1.5,
+    bevelThickness: 1.5,
+    bevelSegments: 2,
+    curveSegments: 24,
+  });
+  geometry.translate(0, 0, -depth / 2);
+  return geometry;
 };
 
 export const PuzzleCanvas = ({
@@ -43,124 +109,264 @@ export const PuzzleCanvas = ({
   onDeadlockChange,
 }: Props) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const canvasScaleRef = useRef({ scale: 1, dpr: 1 });
   const engineRef = useRef<Matter.Engine | null>(null);
+  const cameraRef = useRef<THREE.OrthographicCamera | null>(null);
+  const planksRef = useRef(new Map<string, PlankEntry>());
+  const screwsRef = useRef(new Map<string, ScrewEntry>());
+  const socketMeshesRef = useRef<THREE.Mesh[]>([]);
+  const blockedPulseRef = useRef<Map<string, number>>(new Map());
   const pinsRef = useRef(pins);
   const clearedRef = useRef(clearedPieceIds);
   const selectedRef = useRef(selectedPinId);
   const puzzleRef = useRef(puzzle);
   const onFallRef = useRef(onPieceFall);
-  const previousPinsRef = useRef(pins);
-  const pinAnimationsRef = useRef(new Map<string, PinAnimation>());
-  const bodiesRef = useRef(new Map<string, Matter.Body>());
-  const anchorsRef = useRef(new Map<string, Matter.Constraint[]>());
-  const holesRef = useRef(new Map<string, PuzzleSocket>());
-  const fallenRef = useRef(new Set<string>());
-  const particlesRef = useRef<Particle[]>([]);
-  useLayoutEffect(() => {
-    const now = performance.now();
-    for (const pin of pins) {
-      const previous = previousPinsRef.current.find((candidate) => candidate.id === pin.id);
-      if (!previous || previous.socketId === pin.socketId) continue;
-      const from = puzzle.sockets.find((socket) => socket.id === previous.socketId);
-      const to = puzzle.sockets.find((socket) => socket.id === pin.socketId);
-      if (from && to) pinAnimationsRef.current.set(pin.id, { from, to, startedAt: now });
+
+  const isSocketBlocked = useCallback((socket: PuzzleSocket): boolean => {
+    const activePlanks: PlankCollider[] = [];
+    for (const entry of planksRef.current.values()) {
+      if (entry.cleared) continue;
+      activePlanks.push({
+        id: entry.piece.id,
+        x: entry.body.position.x,
+        y: entry.body.position.y,
+        angle: entry.body.angle,
+        length: entry.piece.length,
+        width: entry.piece.width,
+        layer: entry.piece.layer,
+        holeLocalOffsets: entry.piece.holeLocalOffsets,
+      });
     }
-    previousPinsRef.current = pins;
+    return isSocketObstructed(socket, activePlanks);
+  }, []);
+
+  const syncPlankStaticStates = useCallback((engine: Matter.Engine) => {
+    for (const plank of planksRef.current.values()) {
+      if (plank.cleared) continue;
+      const pinCount = engine.world.constraints.filter((c) => c.bodyB === plank.body).length;
+      if (pinCount >= 2) {
+        if (!plank.body.isStatic) {
+          Matter.Body.setStatic(plank.body, true);
+        }
+      } else {
+        if (plank.body.isStatic) {
+          Matter.Body.setStatic(plank.body, false);
+        }
+        plank.body.collisionFilter.mask = pinCount === 0 ? 0 : SCREW_CATEGORY;
+        Matter.Sleeping.set(plank.body, false);
+      }
+    }
+  }, []);
+
+  const detachScrewFromSocket = useCallback((screw: ScrewEntry, engine: Matter.Engine) => {
+    for (const constraint of screw.constraints) {
+      Matter.Composite.remove(engine.world, constraint);
+    }
+    screw.constraints = [];
+    screw.body.collisionFilter.mask = 0;
+    syncPlankStaticStates(engine);
+  }, [syncPlankStaticStates]);
+
+  const attachScrewToSocket = useCallback(
+    (screw: ScrewEntry, targetSocket: PuzzleSocket, engine: Matter.Engine) => {
+      screw.socketId = targetSocket.id;
+      screw.mesh.position.set(targetSocket.x, -targetSocket.y, 38);
+      Matter.Body.setPosition(screw.body, { x: targetSocket.x, y: targetSocket.y });
+      screw.body.collisionFilter.mask = PLANK_CATEGORY;
+
+      for (const plank of planksRef.current.values()) {
+        if (plank.cleared) continue;
+        const cos = Math.cos(plank.body.angle);
+        const sin = Math.sin(plank.body.angle);
+        for (const offset of plank.piece.holeLocalOffsets) {
+          const wx = plank.body.position.x + offset.x * cos - offset.y * sin;
+          const wy = plank.body.position.y + offset.x * sin + offset.y * cos;
+          if (Math.hypot(wx - targetSocket.x, wy - targetSocket.y) <= SNAP_TOLERANCE) {
+            const constraint = Matter.Constraint.create({
+              pointA: { x: targetSocket.x, y: targetSocket.y },
+              bodyB: plank.body,
+              pointB: {
+                x: targetSocket.x - plank.body.position.x,
+                y: targetSocket.y - plank.body.position.y,
+              },
+              stiffness: 1,
+              length: 0,
+            });
+            Matter.Composite.add(engine.world, constraint);
+            screw.constraints.push(constraint);
+            break;
+          }
+        }
+      }
+      syncPlankStaticStates(engine);
+    },
+    [syncPlankStaticStates]
+  );
+
+  useLayoutEffect(() => {
     pinsRef.current = pins;
     clearedRef.current = clearedPieceIds;
     selectedRef.current = selectedPinId;
     puzzleRef.current = puzzle;
     onFallRef.current = onPieceFall;
-  }, [pins, clearedPieceIds, selectedPinId, puzzle, onPieceFall]);
 
-  const socketCovered = useCallback((socket: PuzzleSocket, active: Set<string>, ignore?: string) =>
-    Matter.Query.point(
-      puzzle.pieces
-        .filter((piece) => active.has(piece.id) && piece.id !== ignore)
-        .flatMap((piece) => {
-          const body = bodiesRef.current.get(piece.id);
-          return body ? [body] : [];
-        }),
-      { x: socket.x, y: socket.y }
-    ).length > 0, [puzzle]);
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    for (const pin of pins) {
+      const screw = screwsRef.current.get(pin.id);
+      if (!screw) continue;
+      if (screw.socketId !== pin.socketId) {
+        const targetSocket = puzzle.sockets.find((s) => s.id === pin.socketId);
+        if (targetSocket) {
+          detachScrewFromSocket(screw, engine);
+          attachScrewToSocket(screw, targetSocket, engine);
+        }
+      }
+      const isSelected = pin.id === selectedPinId;
+      screw.mesh.position.z = isSelected ? 46 : 38;
+      screw.ringMesh.visible = isSelected;
+    }
+  }, [pins, clearedPieceIds, selectedPinId, puzzle, onPieceFall, attachScrewToSocket, detachScrewFromSocket]);
 
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
     const wrapper = canvas?.parentElement;
     if (!canvas || !wrapper) return;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x21160f);
+
+    const camera = new THREE.OrthographicCamera(0, LOGICAL_WIDTH, 0, -LOGICAL_HEIGHT, -200, 200);
+    camera.position.set(0, 0, 100);
+    camera.lookAt(0, 0, 0);
+    cameraRef.current = camera;
+
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    renderer.setPixelRatio(window.devicePixelRatio || 1);
+
+    const ambient = new THREE.AmbientLight(0xfff1d6, 0.78);
+    const keyLight = new THREE.DirectionalLight(0xffe6b8, 1.3);
+    keyLight.position.set(160, 120, 180);
+    const rimLight = new THREE.DirectionalLight(0xc99c5c, 0.55);
+    rimLight.position.set(-140, -180, 90);
+    scene.add(ambient, keyLight, rimLight);
+
+    const boardGeo = new THREE.BoxGeometry(LOGICAL_WIDTH - 16, LOGICAL_HEIGHT - 16, 6);
+    const boardMat = new THREE.MeshStandardMaterial({ color: 0x4b3022, roughness: 0.88, metalness: 0.04 });
+    const boardMesh = new THREE.Mesh(boardGeo, boardMat);
+    boardMesh.position.set(LOGICAL_WIDTH / 2, -LOGICAL_HEIGHT / 2, -16);
+    scene.add(boardMesh);
+
     const engine = Matter.Engine.create({ enableSleeping: false });
     engine.gravity.x = 0;
-    engine.gravity.y = 1.4;
-    engine.positionIterations = 10;
-    engine.velocityIterations = 8;
+    engine.gravity.y = 1;
     engineRef.current = engine;
-    bodiesRef.current = new Map();
-    anchorsRef.current = new Map();
-    holesRef.current = new Map(puzzle.sockets.map((socket) => [socket.id, { ...socket }]));
-    fallenRef.current = new Set();
-    particlesRef.current = [];
 
-    puzzle.pieces.forEach((piece) => {
-      if (clearedRef.current.includes(piece.id)) return;
-      const category = 1 << (piece.layer + 1);
-      const collisionFilter = { category, mask: category, group: 0 };
-      const bodyOptions = {
-        isStatic: false,
+    const socketGeo = new THREE.CylinderGeometry(8, 8, 2, 24);
+    socketGeo.rotateX(Math.PI / 2);
+    const hitTargetGeo = new THREE.CylinderGeometry(22, 22, 4, 24);
+    hitTargetGeo.rotateX(Math.PI / 2);
+    const hitTargetMat = new THREE.MeshBasicMaterial({ visible: false });
+    const nextSocketMeshes: THREE.Mesh[] = [];
+    for (const socket of puzzle.sockets) {
+      const mat = new THREE.MeshStandardMaterial({ color: 0x17120e, roughness: 0.6, metalness: 0.3 });
+      const mesh = new THREE.Mesh(socketGeo, mat);
+      mesh.position.set(socket.x, -socket.y, -12);
+      scene.add(mesh);
+
+      const hitMesh = new THREE.Mesh(hitTargetGeo, hitTargetMat);
+      hitMesh.position.set(socket.x, -socket.y, -10);
+      hitMesh.userData = { socketId: socket.id, visualMesh: mesh };
+      scene.add(hitMesh);
+      nextSocketMeshes.push(hitMesh);
+    }
+    socketMeshesRef.current = nextSocketMeshes;
+
+    const grommetAssets = createGrommetAssets(12, 3, PLANK_DEPTH);
+    const nextPlanks = new Map<string, PlankEntry>();
+    for (const piece of puzzle.pieces) {
+      if (clearedRef.current.includes(piece.id)) continue;
+      const body = Matter.Bodies.rectangle(piece.x, piece.y, piece.length, piece.width, {
+        angle: piece.angle,
         density: 0.002,
         frictionAir: 0.02,
-        restitution: 0.1,
-        friction: 0.4,
-        slop: 0.5,
-        collisionFilter,
-      };
-      let body: Matter.Body;
-      if (piece.shape === 'STRAIGHT') {
-        body = Matter.Bodies.rectangle(piece.x, piece.y, piece.length, piece.width, {
-          ...bodyOptions,
-          angle: piece.angle,
-        });
-      } else {
-        const parts = [-0.5, -0.25, 0, 0.25, 0.5].map((offset) =>
-          Matter.Bodies.circle(piece.length * offset, 0, piece.width * 0.64, {
-            ...bodyOptions,
-          })
-        );
-        body = Matter.Body.create({ ...bodyOptions, parts });
-        Matter.Body.setAngle(body, piece.angle);
-        Matter.Body.setPosition(body, { x: piece.x, y: piece.y });
-      }
-      body.parts.forEach((part) => {
-        part.collisionFilter = { ...collisionFilter };
+        collisionFilter: {
+          group: PLANK_GROUP,
+          category: PLANK_CATEGORY,
+          mask: SCREW_CATEGORY,
+        },
       });
       Matter.Composite.add(engine.world, body);
-      bodiesRef.current.set(piece.id, body);
-    });
-    const layers = new Set(puzzle.pieces.map((piece) => piece.layer));
-    for (const layer of layers) {
-      const category = 1 << (layer + 1);
-      const wallOptions = {
-        isStatic: true,
-        restitution: 0.1,
-        collisionFilter: { category, mask: category, group: 0 },
-      };
-      Matter.Composite.add(engine.world, [
-        Matter.Bodies.rectangle(-20, LOGICAL_HEIGHT / 2, 40, LOGICAL_HEIGHT + 80, wallOptions),
-        Matter.Bodies.rectangle(500, LOGICAL_HEIGHT / 2, 40, LOGICAL_HEIGHT + 80, wallOptions),
-        Matter.Bodies.rectangle(LOGICAL_WIDTH / 2, -20, LOGICAL_WIDTH + 80, 40, wallOptions),
-      ]);
-    }
-    const onCollision = (event: Matter.IEventCollision<Matter.Engine>) => {
-      const hasImpact = event.pairs.some((pair) =>
-        pair.collision.depth > 0.5 &&
-        Math.hypot(
-          pair.bodyA.velocity.x - pair.bodyB.velocity.x,
-          pair.bodyA.velocity.y - pair.bodyB.velocity.y
-        ) > 1.8
+
+      const geo = createPlankGeometry(piece, PLANK_DEPTH);
+      const baseColor = new THREE.Color(piece.color);
+      const layerShade = 0.88 + piece.layer * 0.08;
+      baseColor.multiplyScalar(layerShade);
+      const mat = new THREE.MeshStandardMaterial({
+        color: baseColor,
+        roughness: 0.45,
+        metalness: 0.08,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(piece.x, -piece.y, piece.layer * 10);
+      mesh.rotation.z = -piece.angle;
+      const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(geo, 28),
+        new THREE.LineBasicMaterial({ color: 0xe6c896, transparent: true, opacity: 0.28 })
       );
-      if (hasImpact) sound.playClack();
-    };
-    Matter.Events.on(engine, 'collisionStart', onCollision);
+      mesh.add(edges);
+      for (const hole of piece.holeLocalOffsets) {
+        const grommet = new THREE.Mesh(grommetAssets.geometry, grommetAssets.material);
+        grommet.position.set(hole.x, -hole.y, 0);
+        mesh.add(grommet);
+      }
+      scene.add(mesh);
+      nextPlanks.set(piece.id, { piece, body, mesh, cleared: false });
+    }
+    planksRef.current = nextPlanks;
+
+    const screwHeadGeo = new THREE.CylinderGeometry(6, 6, 4, 24);
+    screwHeadGeo.rotateX(Math.PI / 2);
+    const screwMat = new THREE.MeshStandardMaterial({ color: 0xd4a557, metalness: 0.85, roughness: 0.25 });
+    const ringGeo = new THREE.RingGeometry(9, 12, 24);
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0xffe39e, side: THREE.DoubleSide });
+
+    const nextScrews = new Map<string, ScrewEntry>();
+    for (const pin of pinsRef.current) {
+      const socket = puzzle.sockets.find((s) => s.id === pin.socketId);
+      if (!socket) continue;
+      const body = Matter.Bodies.circle(socket.x, socket.y, 10, {
+        isStatic: true,
+        isSensor: true,
+        collisionFilter: {
+          category: SCREW_CATEGORY,
+          mask: PLANK_CATEGORY,
+        },
+      });
+      Matter.Composite.add(engine.world, body);
+
+      const group = new THREE.Group();
+      const head = new THREE.Mesh(screwHeadGeo, screwMat);
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.position.z = 2.5;
+      ring.visible = pin.id === selectedRef.current;
+      group.add(head, ring);
+      group.position.set(socket.x, -socket.y, pin.id === selectedRef.current ? 46 : 38);
+      scene.add(group);
+
+      const entry: ScrewEntry = {
+        pinId: pin.id,
+        socketId: socket.id,
+        body,
+        mesh: group,
+        ringMesh: ring,
+        constraints: [],
+      };
+      attachScrewToSocket(entry, socket, engine);
+      nextScrews.set(pin.id, entry);
+    }
+    screwsRef.current = nextScrews;
+
     const resize = () => {
       const style = window.getComputedStyle(wrapper);
       const containerWidth = wrapper.clientWidth -
@@ -172,306 +378,79 @@ export const PuzzleCanvas = ({
       const scale = Math.min(containerWidth / LOGICAL_WIDTH, containerHeight / LOGICAL_HEIGHT);
       const cssW = Math.max(1, Math.floor(LOGICAL_WIDTH * scale));
       const cssH = Math.max(1, Math.floor(LOGICAL_HEIGHT * scale));
-      const ratio = window.devicePixelRatio || 1;
       canvas.style.position = 'absolute';
       canvas.style.left = '50%';
       canvas.style.top = '50%';
       canvas.style.transform = 'translate(-50%, -50%)';
       canvas.style.width = `${cssW}px`;
       canvas.style.height = `${cssH}px`;
-      canvas.width = Math.max(1, Math.floor(cssW * ratio));
-      canvas.height = Math.max(1, Math.floor(cssH * ratio));
-      canvasScaleRef.current = { scale, dpr: ratio };
+      renderer.setSize(cssW, cssH, false);
     };
     resize();
     const resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(wrapper);
 
     let frame = 0;
-    let previousFrameTime = performance.now();
-    let accumulator = 0;
     const fixedDelta = 1000 / 60;
-    const draw = (timestamp: number) => {
-      const dt = Math.max(0, Math.min(timestamp - previousFrameTime, 32));
-      previousFrameTime = timestamp;
-      accumulator = Math.min(accumulator + dt, 32);
-      while (accumulator >= fixedDelta) {
-        Matter.Engine.update(engine, fixedDelta);
-        accumulator -= fixedDelta;
-      }
-      const currentCanvas = canvasRef.current;
-      const currentPuzzle = puzzleRef.current;
-      const ctx = currentCanvas?.getContext('2d');
-      if (!currentCanvas || !ctx) {
-        frame = window.requestAnimationFrame(draw);
-        return;
-      }
-      const { scale, dpr } = canvasScaleRef.current;
-      ctx.setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
-      const currentPins = pinsRef.current;
-      const cleared = new Set(clearedRef.current);
-      const activeIds = new Set(currentPuzzle.pieces.filter((piece) => !cleared.has(piece.id)).map((piece) => piece.id));
-
-      ctx.clearRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
-      ctx.save();
-      ctx.fillStyle = '#21160f';
-      ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
-      const wood = ctx.createLinearGradient(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
-      wood.addColorStop(0, '#765039');
-      wood.addColorStop(0.5, '#5d3c2b');
-      wood.addColorStop(1, '#3e291f');
-      ctx.fillStyle = wood;
-      ctx.fillRect(8, 8, LOGICAL_WIDTH - 16, LOGICAL_HEIGHT - 16);
-      ctx.strokeStyle = 'rgba(230,190,126,.12)';
-      ctx.lineWidth = 1;
-      for (let index = 0; index < 19; index += 1) {
-        const y = 18 + index * 18;
-        ctx.beginPath();
-        ctx.moveTo(12, y);
-        ctx.bezierCurveTo(92, y - 5, 255, y + 6, 348, y - 2);
-        ctx.stroke();
-      }
-      ctx.strokeStyle = '#c99c5c';
-      ctx.lineWidth = 1.3;
-      ctx.strokeRect(12, 12, LOGICAL_WIDTH - 24, LOGICAL_HEIGHT - 24);
-      ctx.strokeStyle = 'rgba(238,210,158,.45)';
-      ctx.lineWidth = 0.7;
-      ctx.strokeRect(17, 17, LOGICAL_WIDTH - 34, LOGICAL_HEIGHT - 34);
-
-      const occupied = new Set(currentPins.map((pin) => pin.socketId));
-      currentPuzzle.sockets.forEach((socket) => {
-        const empty = !occupied.has(socket.id);
-        const target = selectedRef.current !== null && empty && !socketCovered(socket, activeIds);
-        ctx.beginPath();
-        ctx.arc(socket.x, socket.y, target ? 10 : 8, 0, Math.PI * 2);
-        ctx.fillStyle = target ? '#f0d69d' : '#17120e';
-        ctx.fill();
-        ctx.lineWidth = target ? 2 : 1.8;
-        ctx.strokeStyle = target ? '#fff1c8' : '#bd9354';
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(socket.x, socket.y, 3.2, 0, Math.PI * 2);
-        ctx.fillStyle = target ? '#b97932' : '#715137';
-        ctx.fill();
-      });
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(
-        BOARD_INNER_LEFT,
-        BOARD_INNER_TOP,
-        BOARD_INNER_WIDTH,
-        BOARD_INNER_HEIGHT + 40
-      );
-      ctx.clip();
-      [...currentPuzzle.pieces].sort((a, b) => a.layer - b.layer).forEach((piece) => {
-        if (cleared.has(piece.id)) return;
-        const body = bodiesRef.current.get(piece.id);
-        const position = body?.position ?? { x: piece.x, y: piece.y };
-        ctx.save();
-        ctx.translate(position.x, position.y);
-        ctx.rotate(body?.angle ?? piece.angle);
-        ctx.shadowColor = 'rgba(12,7,3,.7)';
-        ctx.shadowBlur = 9;
-        ctx.shadowOffsetY = 5;
-        const width = piece.length;
-        const height = piece.width;
-        const firstHole = piece.holeLocalOffsets[0];
-        const secondHole = piece.holeLocalOffsets[1];
-        if (!firstHole || !secondHole) throw new Error(`Missing endpoint holes on plank ${piece.id}`);
-        const holeSpan = Math.hypot(secondHole.x - firstHole.x, secondHole.y - firstHole.y);
-        const finish = ctx.createLinearGradient(0, -height / 2, 0, height / 2);
-        finish.addColorStop(0, '#f2d89e');
-        finish.addColorStop(0.18, piece.color);
-        finish.addColorStop(0.86, piece.color);
-        finish.addColorStop(1, '#3e3025');
-        ctx.fillStyle = finish;
-        ctx.strokeStyle = '#d6ad70';
-        ctx.lineWidth = 1.5;
-        if (piece.shape === 'STRAIGHT') {
-          ctx.beginPath();
-          ctx.roundRect(-width / 2, -height / 2, width, height, 5);
-          ctx.fill();
-          ctx.stroke();
-        } else if (piece.shape === 'CURVED_ARC') {
-          const traceArc = () => {
-            ctx.beginPath();
-            ctx.moveTo(-width / 2, 0);
-            ctx.lineTo(-holeSpan / 2, 0);
-            ctx.arc(0, 0, holeSpan / 2, Math.PI, Math.PI * 2);
-            ctx.lineTo(width / 2, 0);
-          };
-          ctx.lineCap = 'round';
-          ctx.lineWidth = height;
-          ctx.strokeStyle = piece.color;
-          traceArc();
-          ctx.stroke();
-          ctx.strokeStyle = '#d6ad70';
-          ctx.lineWidth = 1;
-          traceArc();
-          ctx.stroke();
-          ctx.lineCap = 'butt';
-        } else {
-          ctx.beginPath();
-          ctx.moveTo(-width / 2, 0);
-          ctx.bezierCurveTo(-width * 0.25, -height / 2, width * 0.25, -height / 2, width / 2, 0);
-          ctx.bezierCurveTo(width * 0.25, height / 2, -width * 0.25, height / 2, -width / 2, 0);
-          ctx.fill();
-          ctx.stroke();
-        }
-        ctx.restore();
-      });
-      ctx.restore();
-
+    const animate = () => {
+      Matter.Engine.update(engine, fixedDelta);
       const now = performance.now();
-      currentPins.forEach((pin) => {
-        if (pin.pieceIds.length > 0 && !pin.pieceIds.some((pieceId) => activeIds.has(pieceId))) return;
-        const socket = currentPuzzle.sockets.find((candidate) => candidate.id === pin.socketId);
-        if (!socket) return;
-        const animation = pinAnimationsRef.current.get(pin.id);
-        const progress = animation ? Math.min(1, (now - animation.startedAt) / 180) : 1;
-        const x = animation ? animation.from.x + (animation.to.x - animation.from.x) * progress : socket.x;
-        const y = animation ? animation.from.y + (animation.to.y - animation.from.y) * progress : socket.y;
-        if (progress === 1) pinAnimationsRef.current.delete(pin.id);
-        const selected = pin.id === selectedRef.current;
-        const pulse = selected ? 2 + Math.sin(now / 110) * 1.4 : 0;
-        if (selected) {
-          ctx.beginPath();
-          ctx.arc(x, y, 13 + pulse, 0, Math.PI * 2);
-          ctx.strokeStyle = 'rgba(255, 227, 158, .92)';
-          ctx.lineWidth = 2;
-          ctx.shadowColor = '#f8d883';
-          ctx.shadowBlur = 12;
-          ctx.stroke();
-          ctx.shadowBlur = 0;
-        }
-        ctx.beginPath();
-        ctx.arc(x, y, 5.2 + pulse, 0, Math.PI * 2);
-        ctx.fillStyle = selected ? '#f4d58f' : '#d4a557';
-        ctx.shadowColor = 'rgba(0,0,0,.7)';
-        ctx.shadowBlur = 5;
-        ctx.fill();
-        ctx.shadowBlur = 0;
-        ctx.lineWidth = 1.5;
-        ctx.strokeStyle = '#fff0c1';
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(x - 1.2, y - 1.4, 1.25, 0, Math.PI * 2);
-        ctx.fillStyle = '#fff5d5';
-        ctx.fill();
-      });
 
-      particlesRef.current = particlesRef.current.filter((particle) => particle.life > 0);
-      particlesRef.current.forEach((particle) => {
-        particle.x += particle.vx;
-        particle.y += particle.vy;
-        particle.vy += 0.09;
-        particle.life -= 1;
-        ctx.globalAlpha = Math.max(0, particle.life / 42);
-        ctx.fillStyle = '#dfb369';
-        ctx.beginPath();
-        ctx.arc(particle.x, particle.y, 1.5 + particle.life / 18, 0, Math.PI * 2);
-        ctx.fill();
-      });
-      ctx.globalAlpha = 1;
-      ctx.restore();
+      for (const plank of planksRef.current.values()) {
+        if (plank.cleared) continue;
+        plank.mesh.position.set(plank.body.position.x, -plank.body.position.y, plank.piece.layer * 10);
+        plank.mesh.rotation.z = -plank.body.angle;
 
-      currentPuzzle.pieces.forEach((piece) => {
-        const body = bodiesRef.current.get(piece.id);
-        const constraints = anchorsRef.current.get(piece.id) ?? [];
-        if (!body || cleared.has(piece.id) || constraints.length > 0 ||
-          fallenRef.current.has(piece.id) || body.position.y <= FALL_THRESHOLD) return;
-        fallenRef.current.add(piece.id);
-        sound.play('clear');
-        for (let index = 0; index < 22; index += 1) {
-          particlesRef.current.push({
-            x: body.position.x,
-            y: LOGICAL_HEIGHT - 6,
-            vx: (Math.random() - 0.5) * 4.2,
-            vy: -Math.random() * 3.8,
-            life: 24 + Math.random() * 18,
-          });
+        if (plank.body.position.y > 460) {
+          plank.cleared = true;
+          sound.play('clear');
+          Matter.Composite.remove(engine.world, plank.body);
+          scene.remove(plank.mesh);
+          onFallRef.current(plank.piece.id);
         }
-        Matter.Composite.remove(engine.world, body);
-        bodiesRef.current.delete(piece.id);
-        anchorsRef.current.delete(piece.id);
-        onFallRef.current(piece.id);
-      });
-      frame = window.requestAnimationFrame(draw);
+      }
+
+      const occupied = new Set(pinsRef.current.map((pin) => pin.socketId));
+      const hasSelection = selectedRef.current !== null;
+      for (const mesh of socketMeshesRef.current) {
+        const socketId = mesh.userData.socketId as string;
+        const visualMesh = (mesh.userData.visualMesh as THREE.Mesh | undefined) ?? mesh;
+        const pulseStart = blockedPulseRef.current.get(socketId);
+        const mat = visualMesh.material as THREE.MeshStandardMaterial;
+        if (pulseStart !== undefined && now - pulseStart < 350) {
+          mat.color.setHex(0xb83b3b);
+          mat.emissive.setHex(0x3a0e0e);
+        } else {
+          blockedPulseRef.current.delete(socketId);
+          const socket = puzzleRef.current.sockets.find((s) => s.id === socketId);
+          const isValidTarget =
+            hasSelection && socket !== undefined && !occupied.has(socketId) && !isSocketBlocked(socket);
+          if (isValidTarget) {
+            mat.color.setHex(0xf0d69d);
+            mat.emissive.setHex(0x6e4f1d);
+          } else {
+            mat.color.setHex(0x17120e);
+            mat.emissive.setHex(0x000000);
+          }
+        }
+      }
+
+      renderer.render(scene, camera);
+      frame = window.requestAnimationFrame(animate);
     };
-    frame = window.requestAnimationFrame(draw);
+    frame = window.requestAnimationFrame(animate);
 
     return () => {
       window.cancelAnimationFrame(frame);
       resizeObserver.disconnect();
-      Matter.Events.off(engine, 'collisionStart', onCollision);
       Matter.Engine.clear(engine);
+      renderer.dispose();
       engineRef.current = null;
-      bodiesRef.current.clear();
-      anchorsRef.current.clear();
+      planksRef.current.clear();
+      screwsRef.current.clear();
+      socketMeshesRef.current = [];
     };
-  }, [puzzle, socketCovered]);
-
-  useLayoutEffect(() => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    const previousAnchorCounts = new Map(
-      [...bodiesRef.current].map(([pieceId, body]) => [
-        pieceId,
-        engine.world.constraints.filter((constraint) => constraint.bodyB === body).length,
-      ])
-    );
-    for (const constraint of [...engine.world.constraints]) {
-      Matter.Composite.remove(engine.world, constraint);
-    }
-
-    for (const hole of holesRef.current.values()) hole.hasScrew = false;
-    for (const pin of pins) {
-      if (pin.id === selectedPinId) continue;
-      const hole = holesRef.current.get(pin.socketId);
-      if (!hole) throw new Error(`Missing socket for pin ${pin.id}`);
-      hole.hasScrew = true;
-    }
-
-    const nextAnchors = new Map<string, Matter.Constraint[]>();
-    for (const [pieceId, body] of bodiesRef.current) {
-      const piece = puzzle.pieces.find((candidate) => candidate.id === pieceId);
-      if (!piece) throw new Error(`Missing plank definition for ${pieceId}`);
-      const constraints: Matter.Constraint[] = [];
-      for (const hole of holesRef.current.values()) {
-        if (!hole.hasScrew) continue;
-        for (const offset of piece.holeLocalOffsets) {
-          const cos = Math.cos(body.angle);
-          const sin = Math.sin(body.angle);
-          const wx = body.position.x + offset.x * cos - offset.y * sin;
-          const wy = body.position.y + offset.x * sin + offset.y * cos;
-          if (Math.hypot(wx - hole.x, wy - hole.y) > 10) continue;
-          // Matter.Constraint expects pointB in world-oriented offset from body.position at creation
-          // (rotating it by body.angle - constraint.angleB on each step).
-          const constraint = Matter.Constraint.create({
-            label: hole.id,
-            pointA: { x: hole.x, y: hole.y },
-            bodyB: body,
-            pointB: { x: hole.x - body.position.x, y: hole.y - body.position.y },
-            stiffness: 1,
-            damping: 0.05,
-            length: 0,
-          });
-          Matter.Composite.add(engine.world, constraint);
-          constraints.push(constraint);
-        }
-      }
-      nextAnchors.set(pieceId, constraints);
-      const constraintCount = constraints.length;
-      const previousCount = previousAnchorCounts.get(pieceId) ?? 0;
-      setBodyCollisionMask(body, constraintCount === 0 ? 0 : 1 << (piece.layer + 1));
-      Matter.Sleeping.set(body, false);
-      if (constraintCount === 0 && previousCount > 0) {
-        Matter.Body.setVelocity(body, { x: 0, y: 2.5 });
-      }
-    }
-    anchorsRef.current = nextAnchors;
-  }, [pins, puzzle, selectedPinId]);
+  }, [puzzle, attachScrewToSocket]);
 
   useEffect(() => {
     const activeIds = new Set(puzzle.pieces.filter((piece) => !clearedPieceIds.includes(piece.id)).map((piece) => piece.id));
@@ -485,38 +464,49 @@ export const PuzzleCanvas = ({
       puzzle.sockets.some((socket) => socket.id === pin.socketId)
     );
     const hasOpenDestination = puzzle.sockets.some(
-      (socket) => !occupied.has(socket.id) && !socketCovered(socket, activeIds)
+      (socket) => !occupied.has(socket.id) && !isSocketBlocked(socket)
     );
     onDeadlockChange(!hasMovablePin || !hasOpenDestination);
-  }, [pins, puzzle, clearedPieceIds, socketCovered, onDeadlockChange]);
+  }, [pins, puzzle, clearedPieceIds, isSocketBlocked, onDeadlockChange]);
 
   const onPointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const point = boardPoint(canvas, event.clientX, event.clientY);
+    const camera = cameraRef.current;
+    if (!canvas || !camera) return;
+    const rect = canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((event.clientX - rect.left) / rect.width) * 2 - 1,
+      -((event.clientY - rect.top) / rect.height) * 2 + 1
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, camera);
+    const hits = raycaster.intersectObjects(socketMeshesRef.current, false);
+    const hitSocketId = hits[0]?.object.userData.socketId as string | undefined;
+    if (!hitSocketId) return;
+
     const active = new Set(puzzle.pieces.filter((piece) => !clearedPieceIds.includes(piece.id)).map((piece) => piece.id));
-    const pin = pins
-      .filter((candidate) => candidate.pieceIds.some((pieceId) => active.has(pieceId)))
-      .map((candidate) => {
-      const socket = puzzle.sockets.find((item) => item.id === candidate.socketId);
-        return socket
-          ? { candidate, distance: Math.hypot(socket.x - point.x, socket.y - point.y) }
-          : null;
-      })
-      .filter((entry): entry is { candidate: PinState; distance: number } =>
-        entry !== null && entry.distance <= HIT_RADIUS
-      )
-      .sort((first, second) => first.distance - second.distance)[0]?.candidate;
-    if (pin) { onPinSelect(pin.id); sound.play('lift'); }
-    else if (selectedPinId) {
+    const pin = pins.find(
+      (candidate) =>
+        candidate.socketId === hitSocketId &&
+        candidate.pieceIds.some((pieceId) => active.has(pieceId))
+    );
+    if (pin) {
+      onPinSelect(pin.id);
+      sound.play('lift');
+      return;
+    }
+
+    if (selectedPinId) {
       const occupied = new Set(pins.map((candidate) => candidate.socketId));
-      const targetSocket = puzzle.sockets
-        .map((socket) => ({ socket, distance: Math.hypot(socket.x - point.x, socket.y - point.y) }))
-        .filter(({ socket, distance }) => !occupied.has(socket.id) && distance <= HIT_RADIUS)
-        .sort((first, second) => first.distance - second.distance)[0]?.socket;
+      const targetSocket = puzzle.sockets.find((s) => s.id === hitSocketId && !occupied.has(s.id));
       if (!targetSocket) return;
-      if (socketCovered(targetSocket, active)) sound.play('deadlock');
-      else { onSocketDrop(targetSocket.id); sound.play('lock'); }
+      if (isSocketBlocked(targetSocket)) {
+        blockedPulseRef.current.set(targetSocket.id, performance.now());
+        sound.play('deadlock');
+      } else {
+        onSocketDrop(targetSocket.id);
+        sound.play('lock');
+      }
     }
   };
 

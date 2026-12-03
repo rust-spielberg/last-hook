@@ -98,10 +98,10 @@ const mediumTemplates = (): PieceTemplate[] => {
     straight({ x: BOARD_CENTER_X, y: 132 }, { x: 412, y: 52 }, 0, 'outer-upper'),
     straight({ x: 68, y: 308 }, { x: BOARD_CENTER_X, y: 228 }, 1, 'outer-lower'),
     straight({ x: BOARD_CENTER_X, y: 228 }, { x: 412, y: 308 }, 1, 'outer-lower'),
-    straight({ x: 128, y: 112 }, { x: BOARD_CENTER_X, y: 180 }, 2, 'inner-upper'),
-    straight({ x: BOARD_CENTER_X, y: 180 }, { x: 352, y: 112 }, 2, 'inner-upper'),
-    straight({ x: 128, y: 248 }, { x: BOARD_CENTER_X, y: 180 }, 2, 'inner-lower'),
-    straight({ x: BOARD_CENTER_X, y: 180 }, { x: 352, y: 248 }, 2, 'inner-lower'),
+    straight({ x: 128, y: 112 }, { x: BOARD_CENTER_X, y: 162 }, 2, 'inner-upper'),
+    straight({ x: BOARD_CENTER_X, y: 162 }, { x: 352, y: 112 }, 2, 'inner-upper'),
+    straight({ x: 128, y: 248 }, { x: BOARD_CENTER_X, y: 198 }, 2, 'inner-lower'),
+    straight({ x: BOARD_CENTER_X, y: 198 }, { x: 352, y: 248 }, 2, 'inner-lower'),
     straight({ x: 68, y: 52 }, { x: 412, y: 52 }, 3, 'upper-tie'),
     straight({ x: 68, y: 308 }, { x: 412, y: 308 }, 3, 'lower-tie'),
   ];
@@ -117,10 +117,10 @@ const hardTemplates = (radialCount: number): PieceTemplate[] => {
     holeSpan: number;
     width: number;
   }> = [
-    { shape: 'STRAIGHT', layer: 0, radius: 30, angleOffset: 0, holeSpan: 19, width: 14 },
-    { shape: 'CURVED_ARC', layer: 1, radius: 53, angleOffset: Math.PI / 2, holeSpan: 23, width: 16 },
-    { shape: 'STRAIGHT', layer: 2, radius: 76, angleOffset: 0, holeSpan: 19, width: 15 },
-    { shape: 'PETAL', layer: 3, radius: 103, angleOffset: Math.PI / 2, holeSpan: 28, width: 18 },
+    { shape: 'STRAIGHT', layer: 0, radius: 66, angleOffset: 0, holeSpan: 64, width: 14 },
+    { shape: 'CURVED_ARC', layer: 1, radius: 76, angleOffset: Math.PI / 2, holeSpan: 64, width: 16 },
+    { shape: 'STRAIGHT', layer: 2, radius: 108, angleOffset: 0, holeSpan: 64, width: 15 },
+    { shape: 'PETAL', layer: 3, radius: 118, angleOffset: Math.PI / 2, holeSpan: 72, width: 18 },
   ];
 
   groups.forEach((group, groupIndex) => {
@@ -251,6 +251,10 @@ const createPuzzle = (difficulty: Difficulty, dateKey: string): Puzzle => {
 
 const assertSpawnInvariant = (puzzle: Puzzle): void => {
   const socketsById = new Map(puzzle.sockets.map((socket) => [socket.id, socket]));
+  const planksByScrew = new Map<string, string[]>();
+  const activeHoleIdsByPlank = new Map<string, string[]>();
+  const seenPairs = new Set<string>();
+
   for (const piece of puzzle.pieces) {
     if (piece.holeLocalOffsets.length < 2) {
       throw new Error(`Plank ${piece.id} has fewer than 2 holes at spawn`);
@@ -264,7 +268,7 @@ const assertSpawnInvariant = (puzzle: Puzzle): void => {
       if (!a) continue;
       for (let j = i + 1; j < piece.holeLocalOffsets.length; j += 1) {
         const b = piece.holeLocalOffsets[j];
-        if (b && Math.hypot(a.x - b.x, a.y - b.y) >= piece.length * 0.35) {
+        if (b && Math.hypot(a.x - b.x, a.y - b.y) >= 60) {
           hasSpacedPair = true;
           break;
         }
@@ -272,14 +276,39 @@ const assertSpawnInvariant = (puzzle: Puzzle): void => {
       if (hasSpacedPair) break;
     }
     if (!hasSpacedPair) {
-      throw new Error(`Plank ${piece.id} holes are not spaced apart at spawn`);
+      throw new Error(`Plank ${piece.id} holes are not spaced at least 60px apart at spawn`);
     }
-    const activeScrewCount = piece.holeSocketIds.filter((socketId) => {
-      const socket = socketsById.get(socketId);
-      return socket?.hasScrew === true;
-    }).length;
-    if (activeScrewCount < 2) {
-      throw new Error(`Plank ${piece.id} has only ${activeScrewCount} active screw(s) at spawn`);
+    const activeHoleIds = [...new Set(
+      piece.holeSocketIds.filter((socketId) => socketsById.get(socketId)?.hasScrew === true)
+    )];
+    if (activeHoleIds.length < 2) {
+      throw new Error(`Plank ${piece.id} has only ${activeHoleIds.length} active screw(s) at spawn`);
+    }
+    const pairKey = [...activeHoleIds].sort().join('|');
+    if (seenPairs.has(pairKey)) {
+      throw new Error(`Plank ${piece.id} shares both screw holes with another plank`);
+    }
+    seenPairs.add(pairKey);
+    activeHoleIdsByPlank.set(piece.id, activeHoleIds);
+    for (const socketId of activeHoleIds) {
+      const list = planksByScrew.get(socketId) ?? [];
+      list.push(piece.id);
+      planksByScrew.set(socketId, list);
+    }
+  }
+
+  for (const [socketId, connectedPlanks] of planksByScrew) {
+    if (connectedPlanks.length > 2) {
+      throw new Error(`Screw ${socketId} connects ${connectedPlanks.length} planks (max 2 allowed)`);
+    }
+    const droppedToZero = connectedPlanks.filter((pieceId) => {
+      const active = activeHoleIdsByPlank.get(pieceId) ?? [];
+      return active.filter((id) => id !== socketId).length === 0;
+    });
+    if (droppedToZero.length > 1) {
+      throw new Error(
+        `Removing screw ${socketId} would drop ${droppedToZero.length} planks to 0 pins simultaneously`
+      );
     }
   }
 };
