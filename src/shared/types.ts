@@ -1,5 +1,6 @@
 export type Difficulty = 'EASY' | 'MEDIUM' | 'HARD';
 export type PieceShape = 'STRAIGHT' | 'CURVED_ARC' | 'PETAL';
+export type PatternStyle = 'SYMMETRIC' | 'RANDOMIZED';
 export type Point = { x: number; y: number };
 export type PuzzleSocket = { id: string; x: number; y: number; open: boolean; hasScrew: boolean };
 export type PuzzlePiece = {
@@ -19,6 +20,7 @@ export type PuzzlePiece = {
 export type Puzzle = {
   dateKey: string;
   difficulty: Difficulty;
+  patternStyle: PatternStyle;
   title: string;
   patternFamily: string;
   silhouette: 'LOTUS' | 'SPIRAL_MANDALA' | 'ORNATE_LANTERN' | 'FRAME' | 'TRUSS';

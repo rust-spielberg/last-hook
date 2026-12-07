@@ -3,12 +3,84 @@ import assert from 'node:assert/strict';
 import {
   BOARD_CENTER_X,
   BOARD_CENTER_Y,
+  DAILY_PATTERN_COUNT,
+  DAILY_PATTERN_RECIPES,
+  LAUNCH_BOMB_DATE,
+  SYMMETRIC_PATTERN_COUNT,
   generateDailyPuzzles,
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH,
   verifyPuzzleSolvable,
 } from './puzzleGenerator.ts';
+import type { Puzzle } from './types.ts';
 import { isSocketObstructed } from './screwCollision.ts';
+
+const canonicalEdgeSets = (puzzle: Puzzle): Set<string>[] => {
+  const sockets = new Map(puzzle.sockets.map((socket) => [socket.id, socket]));
+  const transforms = [
+    (x: number, y: number): [number, number] => [x, y],
+    (x: number, y: number): [number, number] => [-x, y],
+    (x: number, y: number): [number, number] => [x, -y],
+    (x: number, y: number): [number, number] => [-x, -y],
+    (x: number, y: number): [number, number] => [y, x],
+    (x: number, y: number): [number, number] => [-y, x],
+    (x: number, y: number): [number, number] => [y, -x],
+    (x: number, y: number): [number, number] => [-y, -x],
+  ];
+  return transforms.map((transform) => {
+    const edges = new Set<string>();
+    for (const piece of puzzle.pieces) {
+      const endpoints = piece.holeSocketIds
+        .map((id) => sockets.get(id))
+        .filter((socket) => socket !== undefined)
+        .map((socket) => {
+          const [x, y] = transform(socket.x - BOARD_CENTER_X, socket.y - BOARD_CENTER_Y);
+          return `${Math.round(x * 10)}:${Math.round(y * 10)}`;
+        })
+        .sort();
+      const first = endpoints[0];
+      const second = endpoints[1];
+      if (first && second) edges.add(`${first}|${second}`);
+    }
+    return edges;
+  });
+};
+
+const layoutSimilarity = (a: Puzzle, b: Puzzle): number => {
+  let best = 0;
+  for (const aEdges of canonicalEdgeSets(a)) {
+    for (const bEdges of canonicalEdgeSets(b)) {
+      let intersection = 0;
+      for (const edge of aEdges) if (bEdges.has(edge)) intersection += 1;
+      const union = aEdges.size + bEdges.size - intersection;
+      best = Math.max(best, union === 0 ? 1 : intersection / union);
+    }
+  }
+  return best;
+};
+
+const isMirrorSymmetric = (puzzle: Puzzle, axis: 'vertical' | 'horizontal'): boolean => {
+  const sockets = new Map(puzzle.sockets.map((socket) => [socket.id, socket]));
+  const edgeKey = (first: string, second: string): string => [first, second].sort().join('|');
+  const pointKey = (x: number, y: number): string => `${Math.round(x * 10)}:${Math.round(y * 10)}`;
+  const edges = new Set<string>();
+  const mirrorEdges: string[] = [];
+  for (const piece of puzzle.pieces) {
+    const [firstId, secondId] = piece.holeSocketIds;
+    const first = firstId ? sockets.get(firstId) : undefined;
+    const second = secondId ? sockets.get(secondId) : undefined;
+    if (!first || !second) continue;
+    const firstKey = pointKey(first.x, first.y);
+    const secondKey = pointKey(second.x, second.y);
+    edges.add(edgeKey(firstKey, secondKey));
+    const mirror = (x: number, y: number): string => pointKey(
+      axis === 'vertical' ? 2 * BOARD_CENTER_X - x : x,
+      axis === 'horizontal' ? 2 * BOARD_CENTER_Y - y : y
+    );
+    mirrorEdges.push(edgeKey(mirror(first.x, first.y), mirror(second.x, second.y)));
+  }
+  return mirrorEdges.length === edges.size && mirrorEdges.every((edge) => edges.has(edge));
+};
 
 describe('puzzleGenerator spawn invariants', () => {
   const dateKeys = ['2026-12-01', '2026-12-02', '2026-12-03'];
@@ -71,104 +143,105 @@ describe('daily pattern determinism and tier progression', () => {
   });
 });
 
-describe('Hard mode woven joinery design and daily variation', () => {
-  const representativeDates = ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06'];
+describe('90-day pattern recipe rotation', () => {
+  const difficulties = ['EASY', 'MEDIUM', 'HARD'] as const;
 
-  it('uses a distinct non-radial woven pattern family from Medium across all Hard silhouettes', () => {
-    for (const dateKey of ['2026-12-01', '2026-12-02', '2026-12-03']) {
+  it('defines 90 deterministic recipes for each difficulty', () => {
+    for (const difficulty of difficulties) {
+      const recipes = DAILY_PATTERN_RECIPES[difficulty];
+      assert.equal(recipes.length, DAILY_PATTERN_COUNT);
+      assert.equal(new Set(recipes.map((recipe) => recipe.seed)).size, DAILY_PATTERN_COUNT);
+    }
+  });
+
+  it('generates 90 playable layouts per difficulty with no near-duplicates', () => {
+    const start = Date.parse('2026-12-08T00:00:00Z');
+    const layouts: Record<(typeof difficulties)[number], Puzzle[]> = {
+      EASY: [], MEDIUM: [], HARD: [],
+    };
+    const styleCounts: Record<(typeof difficulties)[number], Record<'SYMMETRIC' | 'RANDOMIZED', number>> = {
+      EASY: { SYMMETRIC: 0, RANDOMIZED: 0 },
+      MEDIUM: { SYMMETRIC: 0, RANDOMIZED: 0 },
+      HARD: { SYMMETRIC: 0, RANDOMIZED: 0 },
+    };
+    const titles: Record<(typeof difficulties)[number], Set<string>> = {
+      EASY: new Set(), MEDIUM: new Set(), HARD: new Set(),
+    };
+
+    for (let offset = 0; offset < DAILY_PATTERN_COUNT; offset += 1) {
+      const dateKey = new Date(start + offset * 86_400_000).toISOString().slice(0, 10);
       const daily = generateDailyPuzzles(dateKey);
-      const mediumKeys = new Set(
-        daily.MEDIUM.pieces.map((p) => `${p.shape}:${Math.round(p.x)}:${Math.round(p.y)}:${Math.round(p.length)}`)
-      );
-      const hardKeys = new Set(
-        daily.HARD.pieces.map((p) => `${p.shape}:${Math.round(p.x)}:${Math.round(p.y)}:${Math.round(p.length)}`)
-      );
-      const overlapCount = [...mediumKeys].filter((key) => hardKeys.has(key)).length;
-      assert.equal(overlapCount, 0, `${dateKey} Hard reused Medium radial planks`);
-
-      const mediumRadii = new Set(
-        daily.MEDIUM.pieces.map((p) => Math.round(Math.hypot(p.x - BOARD_CENTER_X, p.y - BOARD_CENTER_Y)))
-      );
-      const hardRadii = new Set(
-        daily.HARD.pieces.map((p) => Math.round(Math.hypot(p.x - BOARD_CENTER_X, p.y - BOARD_CENTER_Y)))
-      );
-      if (daily.MEDIUM.patternFamily === 'Sixfold Mandala') {
-        assert.equal(mediumRadii.size, 4, `${dateKey} Medium mandala should keep its 4-ring structure`);
-      }
-      if (daily.HARD.patternFamily === 'Eightfold Mandala') {
-        assert.ok(hardRadii.size >= 4, `${dateKey} Hard mandala should have distinct radial bands`);
-      } else {
-        assert.ok(hardRadii.size > 6, `${dateKey} Hard should use a non-concentric woven layout`);
-      }
-
-      const hardShapes = new Set(daily.HARD.pieces.map((p) => p.shape));
-      assert.deepEqual([...hardShapes].sort(), ['CURVED_ARC', 'PETAL', 'STRAIGHT']);
-
-      for (const piece of daily.HARD.pieces) {
-        assert.ok(piece.layer >= 0 && piece.layer <= 3, `${dateKey} Hard ${piece.id} layer ${piece.layer} hides screws`);
-      }
-
-      const hardJoints = daily.HARD.sockets.filter((s) => !s.open);
-      let minJointDist = Infinity;
-      for (let i = 0; i < hardJoints.length; i += 1) {
-        const a = hardJoints[i];
-        if (!a) continue;
-        for (let j = i + 1; j < hardJoints.length; j += 1) {
-          const b = hardJoints[j];
-          if (b) minJointDist = Math.min(minJointDist, Math.hypot(a.x - b.x, a.y - b.y));
+      for (const difficulty of difficulties) {
+        const puzzle = daily[difficulty];
+        assert.ok(puzzle.solution.length > 0, `${difficulty} ${dateKey} has no verified solution`);
+        assert.ok(puzzle.pieces.length >= (difficulty === 'EASY' ? 16 : difficulty === 'MEDIUM' ? 28 : 30));
+        assert.ok(puzzle.pieces.every((piece) => piece.layer >= 0 && piece.layer <= 3));
+        styleCounts[difficulty][puzzle.patternStyle] += 1;
+        if (puzzle.patternStyle === 'SYMMETRIC') {
+          assert.ok(
+            isMirrorSymmetric(puzzle, 'vertical') || isMirrorSymmetric(puzzle, 'horizontal'),
+            `${difficulty} ${dateKey} is marked symmetric but has no exact mirror symmetry`
+          );
         }
+        for (const previous of layouts[difficulty]) {
+          const similarity = layoutSimilarity(puzzle, previous);
+          assert.ok(
+            similarity < 0.6,
+            `${difficulty} ${dateKey} is too similar to ${previous.dateKey} (${similarity.toFixed(2)})`
+          );
+        }
+        assert.ok(verifyPuzzleSolvable(puzzle)?.length, `${difficulty} ${dateKey} failed the legal-move verifier`);
+        titles[difficulty].add(puzzle.title);
+        layouts[difficulty].push(puzzle);
       }
-      const jointSpacingMin = daily.HARD.patternFamily === 'Eightfold Mandala' ? 20 : 26;
-      assert.ok(minJointDist >= jointSpacingMin, `${dateKey} Hard joints too close (${minJointDist.toFixed(1)}px)`);
+    }
 
-      const obstructedAtSpawn = hardJoints.filter((joint) =>
-        isSocketObstructed(
-          joint,
-          daily.HARD.pieces.filter((piece) => !piece.holeSocketIds.includes(joint.id))
-        )
-      );
-      assert.ok(obstructedAtSpawn.length >= 15, `${dateKey} Hard lacks interlocking release-order depth`);
+    for (const difficulty of difficulties) {
+      assert.equal(layouts[difficulty].length, DAILY_PATTERN_COUNT);
+      assert.equal(titles[difficulty].size, DAILY_PATTERN_COUNT);
+      assert.equal(styleCounts[difficulty].SYMMETRIC, SYMMETRIC_PATTERN_COUNT);
+      assert.equal(styleCounts[difficulty].RANDOMIZED, DAILY_PATTERN_COUNT - SYMMETRIC_PATTERN_COUNT);
     }
   });
 
-  it('varies Hard patterns deterministically across representative UTC dates', () => {
-    const signatures = new Set<string>();
-    const titles = new Set<string>();
+  it('repeats the same recipe only after the full 90-day rotation', () => {
+    const firstDate = '2026-12-08';
+    const nextCycleDate = new Date(Date.parse(`${firstDate}T00:00:00Z`) + DAILY_PATTERN_COUNT * 86_400_000)
+      .toISOString().slice(0, 10);
+    const first = generateDailyPuzzles(firstDate);
+    const next = generateDailyPuzzles(nextCycleDate);
+    for (const difficulty of difficulties) {
+      assert.deepEqual(next[difficulty].pieces, first[difficulty].pieces);
+      assert.deepEqual(next[difficulty].solution, first[difficulty].solution);
+      assert.equal(next[difficulty].title, first[difficulty].title);
+    }
+  });
 
-    for (const dateKey of representativeDates) {
-      const hardA = generateDailyPuzzles(dateKey).HARD;
-      const hardB = generateDailyPuzzles(dateKey).HARD;
-      assert.deepEqual(hardA, hardB, `${dateKey} Hard is not deterministic`);
-      titles.add(hardA.title);
-      signatures.add(
-        hardA.pieces.map((p) => `${p.shape}:${p.layer}:${Math.round(p.x)},${Math.round(p.y)}`).join('|')
-      );
-      const verified = verifyPuzzleSolvable(hardA);
-      assert.ok(verified && verified.length > 0, `${dateKey} Hard failed legal-move solvability`);
+  it('keeps the first four launch days on the normal rotation and reveals a solvable distorted symmetry on day five', () => {
+    const launchDays = ['2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12'];
+    for (const dateKey of launchDays) {
+      const daily = generateDailyPuzzles(dateKey);
+      for (const difficulty of difficulties) {
+        assert.notEqual(daily[difficulty].patternFamily, 'Distorted Symmetry Drop');
+        assert.ok(daily[difficulty].solution.length > 0);
+      }
     }
 
-    assert.equal(titles.size, 4, 'Expected four Hard pattern families across representative dates');
-    assert.ok(signatures.size >= 4, 'Expected Hard layout orientation/weave variation across dates');
-  });
-});
-
-describe('four-day structural pattern rotation', () => {
-  it('uses four different structural families in every rolling four-day window', () => {
-    const start = Date.parse('2026-01-01T00:00:00Z');
-    for (let offset = 0; offset < 20; offset += 1) {
-      const familySets: Record<'EASY' | 'MEDIUM' | 'HARD', Set<string>> = {
-        EASY: new Set(), MEDIUM: new Set(), HARD: new Set(),
-      };
-      for (let day = offset; day < offset + 4; day += 1) {
-        const dateKey = new Date(start + day * 86_400_000).toISOString().slice(0, 10);
-        const puzzles = generateDailyPuzzles(dateKey);
-        for (const difficulty of ['EASY', 'MEDIUM', 'HARD'] as const) {
-          familySets[difficulty].add(puzzles[difficulty].patternFamily);
-        }
-      }
-      for (const difficulty of ['EASY', 'MEDIUM', 'HARD'] as const) {
-        assert.equal(familySets[difficulty].size, 4, `${difficulty} repeats a family in window starting ${offset}`);
-      }
+    assert.equal(LAUNCH_BOMB_DATE, '2026-12-13');
+    const reveal = generateDailyPuzzles(LAUNCH_BOMB_DATE);
+    const previous = generateDailyPuzzles('2026-12-12');
+    const next = generateDailyPuzzles('2026-12-14');
+    for (const difficulty of difficulties) {
+      const puzzle = reveal[difficulty];
+      assert.equal(puzzle.patternFamily, 'Distorted Symmetry Drop');
+      assert.equal(puzzle.title, 'The Fifth-Day Distortion');
+      assert.equal(puzzle.patternStyle, 'SYMMETRIC');
+      assert.ok(isMirrorSymmetric(puzzle, 'vertical') || isMirrorSymmetric(puzzle, 'horizontal'));
+      assert.ok(puzzle.solution.length > 0);
+      assert.ok(verifyPuzzleSolvable(puzzle)?.length);
+      assert.ok(layoutSimilarity(puzzle, previous[difficulty]) < 0.6);
+      assert.ok(layoutSimilarity(puzzle, next[difficulty]) < 0.6);
+      assert.notEqual(next[difficulty].patternFamily, 'Distorted Symmetry Drop');
     }
   });
 });

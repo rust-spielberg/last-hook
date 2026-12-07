@@ -33,7 +33,7 @@ const PLANK_CATEGORY = 0x0004;
 const PLANK_COLLISION_MASK = PLANK_CATEGORY | SCREW_CATEGORY;
 const SNAP_TOLERANCE = 15;
 const PLANK_DEPTH = 8;
-const WOOD_TONES = [0xd5a76e, 0xb86f45, 0x794b35, 0xc88d50, 0x5d3d2d] as const;
+const WOOD_TONES = [0xe2b878, 0xc58a57, 0x9c6946, 0xf0d09b, 0x81583e] as const;
 const SCREW_REST_Z = 52;
 const SCREW_SELECTED_Z = 58;
 const SCREW_FLIGHT_Z = 62;
@@ -84,7 +84,14 @@ const createGrommetAssets = (outerRadius: number, ringWidth: number, depth: numb
     metalness: 0.85,
     roughness: 0.25,
   });
-  return { geometry, material };
+  const flangeGeometry = new THREE.RingGeometry(outerRadius - 0.1, outerRadius + 1.7, 32);
+  const flangeMaterial = new THREE.MeshStandardMaterial({
+    color: 0x815a3b,
+    roughness: 0.78,
+    metalness: 0,
+    side: THREE.DoubleSide,
+  });
+  return { geometry, material, flangeGeometry, flangeMaterial };
 };
 
 const createWoodGrainTextures = (): { color: THREE.CanvasTexture; bump: THREE.CanvasTexture } => {
@@ -112,12 +119,17 @@ const createWoodGrainTextures = (): { color: THREE.CanvasTexture; bump: THREE.Ca
         const grainY = y + Math.sin(progress * 3 + phase) * 1.1 + Math.sin(progress * 8 + phase * 0.57) * 0.55;
         colorContext.lineTo(x, grainY);
       }
-      colorContext.strokeStyle = line % 9 === 0 ? 'rgba(75, 42, 22, 0.19)' : 'rgba(88, 55, 31, 0.075)';
-      colorContext.lineWidth = line % 9 === 0 ? 1.5 : 0.7;
+      colorContext.strokeStyle = line % 11 === 0
+        ? 'rgba(255, 246, 224, 0.27)'
+        : line % 5 === 0
+          ? 'rgba(84, 49, 27, 0.15)'
+          : 'rgba(255, 246, 224, 0.12)';
+      colorContext.lineWidth = line % 11 === 0 ? 1.45 : line % 5 === 0 ? 0.9 : 0.65;
       colorContext.stroke();
     }
 
-    for (const [centerX, centerY] of [[118, 36], [372, 94]]) {
+    const knots: Array<[number, number]> = [[118, 36], [372, 94]];
+    for (const [centerX, centerY] of knots) {
       for (let ring = 0; ring < 5; ring += 1) {
         colorContext.beginPath();
         colorContext.ellipse(centerX, centerY, 3 + ring * 3.2, 1.5 + ring * 1.15, 0.025, 0, Math.PI * 2);
@@ -162,6 +174,54 @@ const createWoodGrainTextures = (): { color: THREE.CanvasTexture; bump: THREE.Ca
   bump.wrapT = THREE.RepeatWrapping;
   bump.repeat.copy(color.repeat);
   return { color, bump };
+};
+
+const createOakBoardTexture = (): THREE.CanvasTexture => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 384;
+  const context = canvas.getContext('2d');
+  if (context) {
+    const base = context.createLinearGradient(0, 0, 512, 384);
+    base.addColorStop(0, '#ead4ad');
+    base.addColorStop(0.48, '#dfc392');
+    base.addColorStop(1, '#d1b27d');
+    context.fillStyle = base;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+
+    for (let line = 0; line < 72; line += 1) {
+      const y = line * 5.4;
+      const phase = line * 0.73;
+      context.beginPath();
+      context.moveTo(0, y);
+      for (let x = 24; x <= canvas.width; x += 24) {
+        const swell = Math.sin((x / canvas.width) * Math.PI * 2 + phase) * 1.8;
+        context.lineTo(x, y + swell + Math.sin((x / 97) + phase) * 0.55);
+      }
+      context.strokeStyle = line % 9 === 0
+        ? 'rgba(255, 247, 225, 0.24)'
+        : line % 3 === 0
+          ? 'rgba(112, 73, 38, 0.095)'
+          : 'rgba(255, 248, 228, 0.10)';
+      context.lineWidth = line % 9 === 0 ? 1.7 : 0.9;
+      context.stroke();
+    }
+
+    const knots: Array<[number, number]> = [[104, 88], [372, 278]];
+    for (const [x, y] of knots) {
+      for (let ring = 0; ring < 4; ring += 1) {
+        context.beginPath();
+        context.ellipse(x, y, 8 + ring * 5, 3 + ring * 2.3, 0.04, 0, Math.PI * 2);
+        context.strokeStyle = `rgba(126, 83, 45, ${0.12 - ring * 0.02})`;
+        context.lineWidth = 1;
+        context.stroke();
+      }
+    }
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return texture;
 };
 
 const createPlankGeometry = (piece: PuzzlePiece, depth: number): THREE.ExtrudeGeometry => {
@@ -400,7 +460,7 @@ export const PuzzleCanvas = ({
     if (!canvas || !wrapper) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x21160f);
+    scene.background = new THREE.Color(0xb79060);
 
     const camera = new THREE.OrthographicCamera(0, LOGICAL_WIDTH, 0, -LOGICAL_HEIGHT, -200, 200);
     camera.position.set(0, 0, 100);
@@ -410,17 +470,19 @@ export const PuzzleCanvas = ({
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     renderer.setPixelRatio(window.devicePixelRatio || 1);
     const { color: woodGrainTexture, bump: woodBumpTexture } = createWoodGrainTextures();
+    const boardTexture = createOakBoardTexture();
     const maxAnisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
     woodGrainTexture.anisotropy = maxAnisotropy;
     woodBumpTexture.anisotropy = maxAnisotropy;
-    const layerShades = [0.92, 0.98, 1.04, 0.94];
+    boardTexture.anisotropy = maxAnisotropy;
+    const layerShades = [0.78, 0.88, 0.99, 1.09];
     const woodMaterials = layerShades.flatMap((shade) => WOOD_TONES.map((tone) =>
       new THREE.MeshStandardMaterial({
         color: new THREE.Color(tone).multiplyScalar(shade),
         map: woodGrainTexture,
         bumpMap: woodBumpTexture,
-        bumpScale: 0.2,
-        roughness: 0.64,
+        bumpScale: 0.16,
+        roughness: 0.72,
         metalness: 0.01,
       })
     ));
@@ -432,16 +494,17 @@ export const PuzzleCanvas = ({
       })
     ));
 
-    const ambient = new THREE.AmbientLight(0xfff1d6, 0.78);
-    const keyLight = new THREE.DirectionalLight(0xffe6b8, 1.3);
+    const ambient = new THREE.AmbientLight(0xfff4df, 0.92);
+    const keyLight = new THREE.DirectionalLight(0xffedcf, 1.25);
     keyLight.position.set(160, 120, 180);
-    const rimLight = new THREE.DirectionalLight(0xc99c5c, 0.55);
+    const rimLight = new THREE.DirectionalLight(0xfff1d8, 0.68);
     rimLight.position.set(-140, -180, 90);
     scene.add(ambient, keyLight, rimLight);
 
     const boardGeo = new THREE.BoxGeometry(LOGICAL_WIDTH - 16, LOGICAL_HEIGHT - 16, 6);
-    const boardMat = new THREE.MeshStandardMaterial({ color: 0x4b3022, roughness: 0.88, metalness: 0.04 });
-    const boardMesh = new THREE.Mesh(boardGeo, boardMat);
+    const boardMat = new THREE.MeshStandardMaterial({ map: boardTexture, roughness: 0.9, metalness: 0 });
+    const boardEdgeMat = new THREE.MeshStandardMaterial({ color: 0x9a7046, roughness: 0.82, metalness: 0 });
+    const boardMesh = new THREE.Mesh(boardGeo, [boardEdgeMat, boardEdgeMat, boardEdgeMat, boardEdgeMat, boardMat, boardEdgeMat]);
     boardMesh.position.set(LOGICAL_WIDTH / 2, -LOGICAL_HEIGHT / 2, -16);
     scene.add(boardMesh);
 
@@ -518,10 +581,13 @@ export const PuzzleCanvas = ({
       mesh.add(edgeUnderlay);
       const edges = new THREE.LineSegments(
         new THREE.EdgesGeometry(geo, 28),
-        new THREE.LineBasicMaterial({ color: 0xe6c896, transparent: true, opacity: 0.28 })
+        new THREE.LineBasicMaterial({ color: 0xffefcf, transparent: true, opacity: 0.46 })
       );
       mesh.add(edges);
       for (const hole of piece.holeLocalOffsets) {
+        const flange = new THREE.Mesh(grommetAssets.flangeGeometry, grommetAssets.flangeMaterial);
+        flange.position.set(hole.x, -hole.y, PLANK_DEPTH / 2 + 0.04);
+        mesh.add(flange);
         const grommet = new THREE.Mesh(grommetAssets.geometry, grommetAssets.material);
         grommet.position.set(hole.x, -hole.y, 0);
         mesh.add(grommet);
@@ -714,6 +780,13 @@ export const PuzzleCanvas = ({
       resizeObserver.disconnect();
       Matter.Engine.clear(engine);
       renderer.dispose();
+      boardTexture.dispose();
+      boardMat.dispose();
+      boardEdgeMat.dispose();
+      grommetAssets.geometry.dispose();
+      grommetAssets.material.dispose();
+      grommetAssets.flangeGeometry.dispose();
+      grommetAssets.flangeMaterial.dispose();
       woodMaterials.forEach((material) => material.dispose());
       edgeMaterials.forEach((material) => material.dispose());
       woodGrainTexture.dispose();
