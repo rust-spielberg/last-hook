@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
-import { DIFFICULTY_POINTS, isLeaderboardResponse, type Difficulty, type LeaderboardEntry, type LeaderboardResponse } from '../../shared/types';
+import { isLeaderboardResponse, type Difficulty, type LeaderboardEntry, type LeaderboardResponse } from '../../shared/types';
 
 type BoardTab = 'OVERALL' | Difficulty;
 type Props = { onClose: () => void };
 const tabs: Array<{ key: BoardTab; label: string }> = [
-  { key: 'OVERALL', label: 'Overall · 225p' },
-  { key: 'EASY', label: 'Easy · 50p' },
-  { key: 'MEDIUM', label: 'Medium · 75p' },
-  { key: 'HARD', label: 'Hard · 100p' },
+  { key: 'OVERALL', label: 'Overall · Avg time' },
+  { key: 'EASY', label: 'Easy' },
+  { key: 'MEDIUM', label: 'Medium' },
+  { key: 'HARD', label: 'Hard' },
 ];
 const tierName = (tab: Difficulty): 'easy' | 'medium' | 'hard' => {
   switch (tab) {
@@ -16,8 +16,11 @@ const tierName = (tab: Difficulty): 'easy' | 'medium' | 'hard' => {
     case 'HARD': return 'hard';
   }
 };
-const scoreFor = (entry: LeaderboardEntry, tab: BoardTab): number =>
-  tab === 'OVERALL' ? entry.totalPts : entry[tierName(tab)].points;
+const timeFor = (entry: LeaderboardEntry, tab: BoardTab): number =>
+  tab === 'OVERALL' ? entry.totalTimeMs ?? Number.MAX_SAFE_INTEGER : entry[tierName(tab)].timeMs ?? Number.MAX_SAFE_INTEGER;
+const movesFor = (entry: LeaderboardEntry, tab: BoardTab): number =>
+  tab === 'OVERALL' ? entry.totalMoves ?? Number.MAX_SAFE_INTEGER : entry[tierName(tab)].moves ?? Number.MAX_SAFE_INTEGER;
+const formatTime = (timeMs: number | null): string => timeMs === null ? '—' : `${(timeMs / 1000).toFixed(1)}s`;
 
 export const LeaderboardModal = ({ onClose }: Props) => {
   const [tab, setTab] = useState<BoardTab>('OVERALL');
@@ -42,9 +45,8 @@ export const LeaderboardModal = ({ onClose }: Props) => {
   }, []);
 
   const entries = (data?.entries ?? [])
-    .filter((entry) => tab === 'OVERALL' || entry[tierName(tab)].timeMs !== null)
-    .sort((first, second) => scoreFor(second, tab) - scoreFor(first, tab));
-  const maxPoints = tab === 'OVERALL' ? 225 : DIFFICULTY_POINTS[tab];
+    .filter((entry) => tab === 'OVERALL' ? entry.totalTimeMs !== null : entry[tierName(tab)].timeMs !== null)
+    .sort((first, second) => timeFor(first, tab) - timeFor(second, tab) || movesFor(first, tab) - movesFor(second, tab));
   return (
     <div className="modal-scrim" role="presentation" onClick={onClose}>
       <section aria-label="Daily leaderboard" aria-modal="true" className="modal-card leaderboard-card" onClick={(event) => event.stopPropagation()} role="dialog">
@@ -61,11 +63,11 @@ export const LeaderboardModal = ({ onClose }: Props) => {
               <span className="rank">{String(index + 1).padStart(2, '0')}</span>
               <span className="player-name">{entry.username}{entry.trifecta ? ' 👑' : ''}</span>
               <span className="player-streak">🔥 {entry.currentStreak}</span>
-              <strong>{scoreFor(entry, tab)}<small>/{maxPoints}</small></strong>
+              <strong>{formatTime(tab === 'OVERALL' ? entry.totalTimeMs : entry[tierName(tab)].timeMs)}<small> · {movesFor(entry, tab)} moves</small></strong>
             </div>
           ))}
         </div>
-        <p className="refresh-note">Scores recalculate live · refreshes every 15 seconds</p>
+        <p className="refresh-note">Fastest time ranks first; fewer moves break ties · refreshes every 15 seconds</p>
       </section>
     </div>
   );

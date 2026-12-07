@@ -33,6 +33,10 @@ const PLANK_CATEGORY = 0x0004;
 const PLANK_COLLISION_MASK = PLANK_CATEGORY | SCREW_CATEGORY;
 const SNAP_TOLERANCE = 15;
 const PLANK_DEPTH = 8;
+const WOOD_TONES = [0xd5a76e, 0xb86f45, 0x794b35, 0xc88d50, 0x5d3d2d] as const;
+const SCREW_REST_Z = 52;
+const SCREW_SELECTED_Z = 58;
+const SCREW_FLIGHT_Z = 62;
 const getPlankCategoryBit = (index: number): number => (1 << ((index % 29) + 2)) >>> 0;
 
 type PlankEntry = {
@@ -81,6 +85,83 @@ const createGrommetAssets = (outerRadius: number, ringWidth: number, depth: numb
     roughness: 0.25,
   });
   return { geometry, material };
+};
+
+const createWoodGrainTextures = (): { color: THREE.CanvasTexture; bump: THREE.CanvasTexture } => {
+  const width = 512;
+  const height = 128;
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = width;
+  colorCanvas.height = height;
+  const colorContext = colorCanvas.getContext('2d');
+  if (colorContext) {
+    const base = colorContext.createLinearGradient(0, 0, 0, height);
+    base.addColorStop(0, '#eadcc7');
+    base.addColorStop(0.5, '#c9b18e');
+    base.addColorStop(1, '#e4d1b2');
+    colorContext.fillStyle = base;
+    colorContext.fillRect(0, 0, width, height);
+
+    for (let line = 0; line < 88; line += 1) {
+      const y = line * 1.46;
+      const phase = line * 1.37;
+      colorContext.beginPath();
+      colorContext.moveTo(0, y);
+      for (let x = 16; x <= width; x += 16) {
+        const progress = (x / width) * Math.PI * 2;
+        const grainY = y + Math.sin(progress * 3 + phase) * 1.1 + Math.sin(progress * 8 + phase * 0.57) * 0.55;
+        colorContext.lineTo(x, grainY);
+      }
+      colorContext.strokeStyle = line % 9 === 0 ? 'rgba(75, 42, 22, 0.19)' : 'rgba(88, 55, 31, 0.075)';
+      colorContext.lineWidth = line % 9 === 0 ? 1.5 : 0.7;
+      colorContext.stroke();
+    }
+
+    for (const [centerX, centerY] of [[118, 36], [372, 94]]) {
+      for (let ring = 0; ring < 5; ring += 1) {
+        colorContext.beginPath();
+        colorContext.ellipse(centerX, centerY, 3 + ring * 3.2, 1.5 + ring * 1.15, 0.025, 0, Math.PI * 2);
+        colorContext.strokeStyle = `rgba(75, 42, 22, ${0.13 - ring * 0.018})`;
+        colorContext.lineWidth = 0.8;
+        colorContext.stroke();
+      }
+    }
+  }
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = width;
+  bumpCanvas.height = height;
+  const bumpContext = bumpCanvas.getContext('2d');
+  if (bumpContext) {
+    bumpContext.fillStyle = '#808080';
+    bumpContext.fillRect(0, 0, width, height);
+    for (let line = 0; line < 92; line += 1) {
+      const y = line * 1.4;
+      const phase = line * 1.61;
+      bumpContext.beginPath();
+      bumpContext.moveTo(0, y);
+      for (let x = 16; x <= width; x += 16) {
+        const progress = (x / width) * Math.PI * 2;
+        bumpContext.lineTo(x, y + Math.sin(progress * 3 + phase) * 1.05 + Math.sin(progress * 9 + phase) * 0.5);
+      }
+      bumpContext.strokeStyle = line % 8 === 0 ? '#5e5e5e' : '#717171';
+      bumpContext.lineWidth = line % 8 === 0 ? 1.25 : 0.6;
+      bumpContext.stroke();
+    }
+  }
+
+  const color = new THREE.CanvasTexture(colorCanvas);
+  color.colorSpace = THREE.SRGBColorSpace;
+  color.wrapS = THREE.RepeatWrapping;
+  color.wrapT = THREE.RepeatWrapping;
+  color.repeat.set(1 / 220, 1 / 32);
+
+  const bump = new THREE.CanvasTexture(bumpCanvas);
+  bump.colorSpace = THREE.NoColorSpace;
+  bump.wrapS = THREE.RepeatWrapping;
+  bump.wrapT = THREE.RepeatWrapping;
+  bump.repeat.copy(color.repeat);
+  return { color, bump };
 };
 
 const createPlankGeometry = (piece: PuzzlePiece, depth: number): THREE.ExtrudeGeometry => {
@@ -247,7 +328,7 @@ export const PuzzleCanvas = ({
     (screw: ScrewEntry, targetSocket: PuzzleSocket, engine: Matter.Engine) => {
       const beforeCount = engine.world.constraints.length;
       screw.socketId = targetSocket.id;
-      screw.mesh.position.set(targetSocket.x, -targetSocket.y, 38);
+      screw.mesh.position.set(targetSocket.x, -targetSocket.y, SCREW_REST_Z);
       Matter.Body.setPosition(screw.body, { x: targetSocket.x, y: targetSocket.y });
       screw.body.collisionFilter.mask = PLANK_CATEGORY;
 
@@ -308,7 +389,7 @@ export const PuzzleCanvas = ({
         }
       }
       const isSelected = pin.id === selectedPinId;
-      screw.mesh.position.z = isSelected ? 46 : 38;
+      screw.mesh.position.z = isSelected ? SCREW_SELECTED_Z : SCREW_REST_Z;
       screw.ringMesh.visible = isSelected;
     }
   }, [pins, clearedPieceIds, selectedPinId, puzzle, onPieceFall, onSocketDrop, attachScrewToSocket, detachScrewFromSocket]);
@@ -328,6 +409,28 @@ export const PuzzleCanvas = ({
 
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     renderer.setPixelRatio(window.devicePixelRatio || 1);
+    const { color: woodGrainTexture, bump: woodBumpTexture } = createWoodGrainTextures();
+    const maxAnisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+    woodGrainTexture.anisotropy = maxAnisotropy;
+    woodBumpTexture.anisotropy = maxAnisotropy;
+    const layerShades = [0.92, 0.98, 1.04, 0.94];
+    const woodMaterials = layerShades.flatMap((shade) => WOOD_TONES.map((tone) =>
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color(tone).multiplyScalar(shade),
+        map: woodGrainTexture,
+        bumpMap: woodBumpTexture,
+        bumpScale: 0.2,
+        roughness: 0.64,
+        metalness: 0.01,
+      })
+    ));
+    const edgeMaterials = layerShades.flatMap((shade) => WOOD_TONES.map((tone) =>
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color(tone).multiplyScalar(shade * 0.42),
+        roughness: 0.86,
+        metalness: 0.01,
+      })
+    ));
 
     const ambient = new THREE.AmbientLight(0xfff1d6, 0.78);
     const keyLight = new THREE.DirectionalLight(0xffe6b8, 1.3);
@@ -389,17 +492,30 @@ export const PuzzleCanvas = ({
       Matter.Composite.add(engine.world, body);
 
       const geo = createPlankGeometry(piece, PLANK_DEPTH);
-      const baseColor = new THREE.Color(piece.color);
-      const layerShade = 0.88 + piece.layer * 0.08;
-      baseColor.multiplyScalar(layerShade);
-      const mat = new THREE.MeshStandardMaterial({
-        color: baseColor,
-        roughness: 0.45,
-        metalness: 0.08,
-      });
+      const colorSeed = Number.parseInt(piece.color.replace('#', ''), 16);
+      const toneIndex = Number.isFinite(colorSeed) ? colorSeed % WOOD_TONES.length : 1;
+      const layerIndex = Math.max(0, Math.min(layerShades.length - 1, Math.floor(piece.layer)));
+      const materialIndex = layerIndex * WOOD_TONES.length + toneIndex;
+      const mat = woodMaterials[materialIndex];
+      const edgeMaterial = edgeMaterials[materialIndex];
+      if (!mat || !edgeMaterial) return;
+
+      const plankNumber = Number.parseInt(piece.id.replace('piece-', ''), 10) || index;
+      const uv = geo.getAttribute('uv');
+      const uOffset = ((plankNumber * 37) % 101) / 101 / woodGrainTexture.repeat.x;
+      const vOffset = ((plankNumber * 19) % 53) / 53 / woodGrainTexture.repeat.y;
+      for (let vertex = 0; vertex < uv.count; vertex += 1) {
+        uv.setXY(vertex, uv.getX(vertex) + uOffset, uv.getY(vertex) + vOffset);
+      }
+      uv.needsUpdate = true;
+
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(piece.x, -piece.y, piece.layer * 10);
       mesh.rotation.z = -piece.angle;
+      const edgeUnderlay = new THREE.Mesh(geo, edgeMaterial);
+      edgeUnderlay.scale.set(1.018, 1.16, 1);
+      edgeUnderlay.position.z = -1;
+      mesh.add(edgeUnderlay);
       const edges = new THREE.LineSegments(
         new THREE.EdgesGeometry(geo, 28),
         new THREE.LineBasicMaterial({ color: 0xe6c896, transparent: true, opacity: 0.28 })
@@ -441,7 +557,7 @@ export const PuzzleCanvas = ({
       ring.position.z = 2.5;
       ring.visible = pin.id === selectedRef.current;
       group.add(head, ring);
-      group.position.set(socket.x, -socket.y, pin.id === selectedRef.current ? 46 : 38);
+      group.position.set(socket.x, -socket.y, pin.id === selectedRef.current ? SCREW_SELECTED_Z : SCREW_REST_Z);
       scene.add(group);
 
       const entry: ScrewEntry = {
@@ -536,7 +652,7 @@ export const PuzzleCanvas = ({
         if (t < 1) {
           flight.prevPos = currPos;
           if (screw) {
-            screw.mesh.position.set(currPos.x, -currPos.y, 44);
+            screw.mesh.position.set(currPos.x, -currPos.y, SCREW_FLIGHT_Z);
           }
           console.info('[LastHook] flight progress', {
             pinId: flight.pinId,
@@ -572,7 +688,7 @@ export const PuzzleCanvas = ({
               toSocketId: flight.toSocket.id,
             });
             if (screw) {
-              screw.mesh.position.set(flight.fromSocket.x, -flight.fromSocket.y, 38);
+              screw.mesh.position.set(flight.fromSocket.x, -flight.fromSocket.y, SCREW_REST_Z);
               screw.ringMesh.visible = false;
             }
             blockedPulseRef.current.set(flight.toSocket.id, now);
@@ -598,6 +714,10 @@ export const PuzzleCanvas = ({
       resizeObserver.disconnect();
       Matter.Engine.clear(engine);
       renderer.dispose();
+      woodMaterials.forEach((material) => material.dispose());
+      edgeMaterials.forEach((material) => material.dispose());
+      woodGrainTexture.dispose();
+      woodBumpTexture.dispose();
       engineRef.current = null;
       planksRef.current.clear();
       screwsRef.current.clear();
@@ -624,24 +744,36 @@ export const PuzzleCanvas = ({
 
   const onPointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
-    const camera = cameraRef.current;
-    if (!canvas || !camera) return;
+    if (!canvas) return;
+
     const rect = canvas.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((event.clientX - rect.left) / rect.width) * 2 - 1,
-      -((event.clientY - rect.top) / rect.height) * 2 + 1
-    );
-    const raycaster = new THREE.Raycaster();
-    raycaster.setFromCamera(ndc, camera);
-    const hits = raycaster.intersectObjects(socketMeshesRef.current, false);
-    const hitSocketId = hits[0]?.object.userData.socketId as string | undefined;
-    if (!hitSocketId) return;
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const pointerX = ((event.clientX - rect.left) / rect.width) * LOGICAL_WIDTH;
+    const pointerY = ((event.clientY - rect.top) / rect.height) * LOGICAL_HEIGHT;
+
+    const HIT_RADIUS = 16;
+    const TIE_EPSILON = 0.5;
+
+    const sorted = puzzle.sockets
+      .map((socket) => ({
+        socket,
+        distance: Math.hypot(socket.x - pointerX, socket.y - pointerY),
+      }))
+      .sort((a, b) => a.distance - b.distance);
+
+    const closest = sorted[0];
+    const secondClosest = sorted[1];
+    if (!closest || closest.distance > HIT_RADIUS) return;
+    if (secondClosest && secondClosest.distance - closest.distance <= TIE_EPSILON) return;
+
+    const hitSocketId = closest.socket.id;
 
     const active = new Set(puzzle.pieces.filter((piece) => !clearedPieceIds.includes(piece.id)).map((piece) => piece.id));
     const pin = pins.find(
       (candidate) =>
         candidate.socketId === hitSocketId &&
-        candidate.pieceIds.some((pieceId) => active.has(pieceId))
+        (candidate.pieceIds.length === 0 || candidate.pieceIds.some((pieceId) => active.has(pieceId)))
     );
     if (flightRef.current) return;
     if (pin) {

@@ -13,9 +13,9 @@ type TopHudProps = {
 };
 
 const difficulties: Array<{ key: Difficulty; label: string }> = [
-  { key: 'EASY', label: 'EASY • 50p' },
-  { key: 'MEDIUM', label: 'MEDIUM • 75p' },
-  { key: 'HARD', label: 'HARD • 100p' },
+  { key: 'EASY', label: 'EASY' },
+  { key: 'MEDIUM', label: 'MEDIUM' },
+  { key: 'HARD', label: 'HARD' },
 ];
 
 const formatTime = (elapsedMs: number): string =>

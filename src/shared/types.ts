@@ -1,10 +1,5 @@
 export type Difficulty = 'EASY' | 'MEDIUM' | 'HARD';
 export type PieceShape = 'STRAIGHT' | 'CURVED_ARC' | 'PETAL';
-export type DifficultyPoints = { EASY: 50; MEDIUM: 75; HARD: 100 };
-
-export const DIFFICULTY_POINTS: DifficultyPoints = { EASY: 50, MEDIUM: 75, HARD: 100 };
-export const MAX_DAILY_POINTS = 225;
-
 export type Point = { x: number; y: number };
 export type PuzzleSocket = { id: string; x: number; y: number; open: boolean; hasScrew: boolean };
 export type PuzzlePiece = {
@@ -25,16 +20,18 @@ export type Puzzle = {
   dateKey: string;
   difficulty: Difficulty;
   title: string;
+  patternFamily: string;
   silhouette: 'LOTUS' | 'SPIRAL_MANDALA' | 'ORNATE_LANTERN' | 'FRAME' | 'TRUSS';
   pieces: PuzzlePiece[];
   sockets: PuzzleSocket[];
   solution: Array<{ pinId: string; socketId: string }>;
 };
 export type PinState = { id: string; pieceIds: string[]; socketId: string };
-export type TierScore = { timeMs: number | null; percentile: number; points: number };
+export type TierScore = { timeMs: number | null; moves: number | null };
 export type LeaderboardEntry = {
   username: string;
-  totalPts: number;
+  totalTimeMs: number | null;
+  totalMoves: number | null;
   easy: TierScore;
   medium: TierScore;
   hard: TierScore;
@@ -52,6 +49,7 @@ export type LeaderboardResponse = {
 export type SubmitScoreResponse = {
   accepted: boolean;
   bestTimeMs: number;
+  bestMoves: number;
   score: LeaderboardEntry | null;
   dateKey: string;
 };
@@ -63,13 +61,13 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isTierScore = (value: unknown): value is TierScore =>
   isRecord(value) &&
   (value.timeMs === null || typeof value.timeMs === 'number') &&
-  typeof value.percentile === 'number' &&
-  typeof value.points === 'number';
+  (value.moves === null || typeof value.moves === 'number');
 
 export const isLeaderboardEntry = (value: unknown): value is LeaderboardEntry =>
   isRecord(value) &&
   typeof value.username === 'string' &&
-  typeof value.totalPts === 'number' &&
+  (value.totalTimeMs === null || typeof value.totalTimeMs === 'number') &&
+  (value.totalMoves === null || typeof value.totalMoves === 'number') &&
   isTierScore(value.easy) &&
   isTierScore(value.medium) &&
   isTierScore(value.hard) &&

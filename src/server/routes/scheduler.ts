@@ -13,7 +13,7 @@ scheduler.post('/daily-post', async (c) => {
     const post = await reddit.submitCustomPost({
       subredditName: context.subredditName,
       title: `Last Hook #${dayNumber} — Today's Joinery Puzzle | Can you unhook the Hard Mandala?`,
-      entry: 'game',
+      entry: 'default',
     });
     return c.json({ success: true, postId: post.id, dateKey });
   } catch (error) {

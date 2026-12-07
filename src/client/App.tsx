@@ -99,7 +99,7 @@ export const App = () => {
         const response = await fetch('/api/submit-score', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ difficulty, timeMs: completionTime }),
+          body: JSON.stringify({ difficulty, timeMs: completionTime, moves }),
         });
         if (!response.ok) throw new Error('Puzzle solved, but the official score could not be saved.');
         const fresh = await refreshLeaderboard();
@@ -112,7 +112,7 @@ export const App = () => {
       }
     };
     void submit();
-  }, [difficulty, elapsedMs, refreshLeaderboard, solved]);
+  }, [difficulty, elapsedMs, moves, refreshLeaderboard, solved]);
 
   const completed = useMemo(() => {
     const values = emptyCompletion();
@@ -206,7 +206,7 @@ export const App = () => {
     }
   };
 
-  const combinedScore = finishedEntry?.totalPts ?? leaderboard?.currentUser?.totalPts ?? 0;
+  const combinedTimeMs = finishedEntry?.totalTimeMs ?? leaderboard?.currentUser?.totalTimeMs ?? null;
   const currentStreak = leaderboard?.currentStreak ?? finishedEntry?.currentStreak ?? 0;
   const phase = solved ? 'SOLVED' : deadlocked ? 'DEADLOCK' : moves > 0 ? 'PLAYING' : 'READY';
 
@@ -265,8 +265,9 @@ export const App = () => {
       {showLeaderboard && <LeaderboardModal onClose={() => setShowLeaderboard(false)} />}
       {solved && (
         <VictoryModal
-          combinedScore={combinedScore}
+          combinedTimeMs={combinedTimeMs}
           difficulty={difficulty}
+          moves={moves}
           entry={finishedEntry}
           onClose={() => setSolved(false)}
           onShare={() => void shareScore()}
