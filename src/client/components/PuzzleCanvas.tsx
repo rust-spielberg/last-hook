@@ -4,7 +4,16 @@ import * as THREE from 'three';
 import Matter from 'matter-js';
 import type { PinState, Puzzle, PuzzlePiece, PuzzleSocket } from '../../shared/types';
 import { LOGICAL_HEIGHT, LOGICAL_WIDTH } from '../../shared/puzzleGenerator';
-import { isSocketObstructed, type PlankCollider } from '../../shared/screwCollision';
+import {
+  CURVED_LENS_X_FACTOR,
+  CURVED_LENS_Y_FACTOR,
+  getStraightCornerRadius,
+  GROMMET_OUTER_RADIUS,
+  GROMMET_RING_WIDTH,
+  isSocketObstructed,
+  SCREW_HEAD_RADIUS,
+  type PlankCollider,
+} from '../../shared/screwCollision';
 import { sound } from '../utils/sound';
 
 type Props = {
@@ -19,11 +28,12 @@ type Props = {
   onDeadlockChange: (deadlocked: boolean) => void;
 };
 
-const PLANK_GROUP = -1;
 const SCREW_CATEGORY = 0x0002;
 const PLANK_CATEGORY = 0x0004;
+const PLANK_COLLISION_MASK = PLANK_CATEGORY | SCREW_CATEGORY;
 const SNAP_TOLERANCE = 15;
 const PLANK_DEPTH = 8;
+const getPlankCategoryBit = (index: number): number => (1 << ((index % 29) + 2)) >>> 0;
 
 type PlankEntry = {
   piece: PuzzlePiece;
@@ -79,7 +89,7 @@ const createPlankGeometry = (piece: PuzzlePiece, depth: number): THREE.ExtrudeGe
   const shape = new THREE.Shape();
 
   if (piece.shape === 'STRAIGHT') {
-    const r = Math.min(5, h / 2);
+    const r = getStraightCornerRadius(h);
     shape.moveTo(-w / 2 + r, -h / 2);
     shape.lineTo(w / 2 - r, -h / 2);
     shape.quadraticCurveTo(w / 2, -h / 2, w / 2, -h / 2 + r);
@@ -91,13 +101,27 @@ const createPlankGeometry = (piece: PuzzlePiece, depth: number): THREE.ExtrudeGe
     shape.quadraticCurveTo(-w / 2, -h / 2, -w / 2 + r, -h / 2);
   } else {
     shape.moveTo(-w / 2, 0);
-    shape.bezierCurveTo(-w * 0.25, -h * 0.85, w * 0.25, -h * 0.85, w / 2, 0);
-    shape.bezierCurveTo(w * 0.25, h * 0.85, -w * 0.25, h * 0.85, -w / 2, 0);
+    shape.bezierCurveTo(
+      -w * CURVED_LENS_X_FACTOR,
+      -h * CURVED_LENS_Y_FACTOR,
+      w * CURVED_LENS_X_FACTOR,
+      -h * CURVED_LENS_Y_FACTOR,
+      w / 2,
+      0
+    );
+    shape.bezierCurveTo(
+      w * CURVED_LENS_X_FACTOR,
+      h * CURVED_LENS_Y_FACTOR,
+      -w * CURVED_LENS_X_FACTOR,
+      h * CURVED_LENS_Y_FACTOR,
+      -w / 2,
+      0
+    );
   }
 
   for (const hole of piece.holeLocalOffsets) {
     const holePath = new THREE.Path();
-    holePath.absarc(hole.x, -hole.y, 12, 0, Math.PI * 2, true);
+    holePath.absarc(hole.x, -hole.y, GROMMET_OUTER_RADIUS, 0, Math.PI * 2, true);
     shape.holes.push(holePath);
   }
 
@@ -138,6 +162,7 @@ export const PuzzleCanvas = ({
       if (entry.cleared) continue;
       activePlanks.push({
         id: entry.piece.id,
+        shape: entry.piece.shape,
         x: entry.body.position.x,
         y: entry.body.position.y,
         angle: entry.body.angle,
@@ -151,9 +176,23 @@ export const PuzzleCanvas = ({
   }, []);
 
   const syncPlankStaticStates = useCallback((engine: Matter.Engine) => {
-    for (const plank of planksRef.current.values()) {
-      if (plank.cleared) continue;
-      const pinCount = engine.world.constraints.filter((c) => c.bodyB === plank.body).length;
+    const activePlanks = [...planksRef.current.values()].filter((plank) => !plank.cleared);
+    let allPlankBits = 0;
+    for (const plank of activePlanks) {
+      allPlankBits |= plank.body.collisionFilter.category ?? 0;
+    }
+
+    const constraintsByBody = new Map<Matter.Body, Matter.Constraint[]>();
+    for (const c of engine.world.constraints) {
+      if (!c.bodyB) continue;
+      const list = constraintsByBody.get(c.bodyB) ?? [];
+      list.push(c);
+      constraintsByBody.set(c.bodyB, list);
+    }
+
+    for (const plank of activePlanks) {
+      const pinConstraints = constraintsByBody.get(plank.body) ?? [];
+      const pinCount = pinConstraints.length;
       if (pinCount >= 2) {
         if (!plank.body.isStatic) {
           Matter.Body.setStatic(plank.body, true);
@@ -162,9 +201,29 @@ export const PuzzleCanvas = ({
         if (plank.body.isStatic) {
           Matter.Body.setStatic(plank.body, false);
         }
-        plank.body.collisionFilter.mask = pinCount === 0 ? 0 : SCREW_CATEGORY;
         Matter.Sleeping.set(plank.body, false);
       }
+
+      let mask = allPlankBits | SCREW_CATEGORY;
+      if (pinCount >= 1) {
+        for (const other of activePlanks) {
+          if (other === plank) continue;
+          const otherConstraints = constraintsByBody.get(other.body) ?? [];
+          const sharesPin = pinConstraints.some((ca) =>
+            otherConstraints.some(
+              (cb) =>
+                ca.pointA &&
+                cb.pointA &&
+                Math.hypot(ca.pointA.x - cb.pointA.x, ca.pointA.y - cb.pointA.y) <= 4
+            )
+          );
+          const overlapsNow = Matter.Query.collides(plank.body, [other.body]).length > 0;
+          if (sharesPin || overlapsNow) {
+            mask &= ~(other.body.collisionFilter.category ?? 0);
+          }
+        }
+      }
+      plank.body.collisionFilter.mask = mask >>> 0;
     }
   }, []);
 
@@ -312,18 +371,19 @@ export const PuzzleCanvas = ({
     }
     socketMeshesRef.current = nextSocketMeshes;
 
-    const grommetAssets = createGrommetAssets(12, 3, PLANK_DEPTH);
+    const grommetAssets = createGrommetAssets(GROMMET_OUTER_RADIUS, GROMMET_RING_WIDTH, PLANK_DEPTH);
     const nextPlanks = new Map<string, PlankEntry>();
-    for (const piece of puzzle.pieces) {
-      if (clearedRef.current.includes(piece.id)) continue;
+    puzzle.pieces.forEach((piece, index) => {
+      if (clearedRef.current.includes(piece.id)) return;
+      const category = getPlankCategoryBit(index);
       const body = Matter.Bodies.rectangle(piece.x, piece.y, piece.length, piece.width, {
         angle: piece.angle,
         density: 0.002,
         frictionAir: 0.02,
         collisionFilter: {
-          group: PLANK_GROUP,
-          category: PLANK_CATEGORY,
-          mask: SCREW_CATEGORY,
+          group: 0,
+          category,
+          mask: PLANK_COLLISION_MASK,
         },
       });
       Matter.Composite.add(engine.world, body);
@@ -352,10 +412,10 @@ export const PuzzleCanvas = ({
       }
       scene.add(mesh);
       nextPlanks.set(piece.id, { piece, body, mesh, cleared: false });
-    }
+    });
     planksRef.current = nextPlanks;
 
-    const screwHeadGeo = new THREE.CylinderGeometry(6, 6, 4, 24);
+    const screwHeadGeo = new THREE.CylinderGeometry(SCREW_HEAD_RADIUS, SCREW_HEAD_RADIUS, 4, 24);
     screwHeadGeo.rotateX(Math.PI / 2);
     const screwMat = new THREE.MeshStandardMaterial({ color: 0xd4a557, metalness: 0.85, roughness: 0.25 });
     const ringGeo = new THREE.RingGeometry(9, 12, 24);
@@ -489,6 +549,7 @@ export const PuzzleCanvas = ({
             if (entry.cleared) continue;
             activePlanks.push({
               id: entry.piece.id,
+              shape: entry.piece.shape,
               x: entry.body.position.x,
               y: entry.body.position.y,
               angle: entry.body.angle,

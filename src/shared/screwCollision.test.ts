@@ -2,14 +2,16 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   doesScrewIntersectPlank,
+  GROMMET_INNER_RADIUS,
   isScrewPathObstructed,
   isSocketObstructed,
-  SCREW_RADIUS,
+  SCREW_SHAFT_RADIUS,
   type PlankCollider,
 } from './screwCollision.ts';
 
 const basePlank = (overrides: Partial<PlankCollider> = {}): PlankCollider => ({
   id: 'p1',
+  shape: 'STRAIGHT',
   x: 200,
   y: 180,
   angle: 0,
@@ -17,77 +19,96 @@ const basePlank = (overrides: Partial<PlankCollider> = {}): PlankCollider => ({
   width: 24,
   layer: 0,
   holeLocalOffsets: [{ x: -50, y: 0 }, { x: 50, y: 0 }],
-  holeRadius: 12,
   ...overrides,
 });
 
-describe('screwCollision', () => {
-  it('A: Screw moving toward a solid plank is blocked', () => {
+describe('screwCollision — Phase 2 geometry & grommet clearance', () => {
+  it('A: Screw overlapping solid straight wood is blocked', () => {
     const plank = basePlank();
-    assert.equal(doesScrewIntersectPlank(200, 180, SCREW_RADIUS, plank), true);
+    assert.equal(doesScrewIntersectPlank(200, 180, SCREW_SHAFT_RADIUS, plank), true);
   });
 
-  it('B: Screw moving through a genuine sufficiently large hole is allowed', () => {
+  it('B: Screw fitting through a genuine hole is allowed', () => {
     const plank = basePlank();
-    assert.equal(doesScrewIntersectPlank(150, 180, SCREW_RADIUS, plank), false);
+    assert.equal(doesScrewIntersectPlank(150, 180, SCREW_SHAFT_RADIUS, plank), false);
   });
 
-  it('C: Screw moving toward a hole that is too small is blocked', () => {
-    const plank = basePlank({ holeRadius: 5 });
-    assert.equal(doesScrewIntersectPlank(150, 180, SCREW_RADIUS, plank), true);
+  it('C: Screw partially overlapping a hole boundary is blocked', () => {
+    const plank = basePlank();
+    // Hole at x=150 with inner radius 9, screw shaft radius 6 => max offset is 3px; 4px overlaps grommet
+    assert.equal(doesScrewIntersectPlank(154, 180, SCREW_SHAFT_RADIUS, plank), true);
   });
 
-  it('D: Screw path intersecting another plank is blocked', () => {
+  it('D: Screw fitting through the grommet actual inner clearance (9px) is evaluated accurately', () => {
+    const plank = basePlank();
+    assert.equal(GROMMET_INNER_RADIUS, 9);
+    // Offset 2.5px + shaft 6px = 8.5px <= 9px -> allowed
+    assert.equal(doesScrewIntersectPlank(152.5, 180, SCREW_SHAFT_RADIUS, plank), false);
+    // Offset 3.5px + shaft 6px = 9.5px > 9px -> blocked
+    assert.equal(doesScrewIntersectPlank(153.5, 180, SCREW_SHAFT_RADIUS, plank), true);
+  });
+
+  it('E: Screw overlapping curved plank material is blocked', () => {
+    const curved = basePlank({ shape: 'CURVED_ARC', length: 100, width: 20, holeLocalOffsets: [] });
+    // Center bulge of curved Bezier lens extends to ~0.6375 * 20 = 12.75px; y=180+6 is inside solid wood
+    assert.equal(doesScrewIntersectPlank(200, 186, SCREW_SHAFT_RADIUS, curved), true);
+  });
+
+  it('F: Screw in empty space outside a curved plank actual outline is allowed', () => {
+    const curved = basePlank({ shape: 'CURVED_ARC', length: 120, width: 30, holeLocalOffsets: [] });
+    // Near the tapered end (lx = +52), a rectangle would cover y = ±15, while the Bezier tapers near 0
+    // Screw at (252, 180 - 15) = (252, 165) clears the tapered outline
+    assert.equal(doesScrewIntersectPlank(252, 165, SCREW_SHAFT_RADIUS, curved), false);
+  });
+
+  it('G: Screw overlapping petal-shaped plank material is blocked', () => {
+    const petal = basePlank({ shape: 'PETAL', length: 100, width: 22, holeLocalOffsets: [] });
+    assert.equal(doesScrewIntersectPlank(200, 180, SCREW_SHAFT_RADIUS, petal), true);
+  });
+
+  it('H: Rotated plank updates collision position correctly', () => {
+    const rotated = basePlank({ angle: Math.PI / 2, holeLocalOffsets: [] });
+    // Vertical plank: (200, 230) is inside; (250, 180) is outside
+    assert.equal(doesScrewIntersectPlank(200, 230, SCREW_SHAFT_RADIUS, rotated), true);
+    assert.equal(doesScrewIntersectPlank(250, 180, SCREW_SHAFT_RADIUS, rotated), false);
+  });
+
+  it('I: Moving plank uses its latest transform', () => {
+    const dest = { x: 240, y: 180 };
+    const plank = basePlank({ holeLocalOffsets: [{ x: -50, y: 0 }] });
+    assert.equal(isSocketObstructed(dest, [plank]), true);
+    const movedAway = { ...plank, x: 240, y: 260 };
+    assert.equal(isSocketObstructed(dest, [movedAway]), false);
+  });
+
+  it('J: Multiple plank layers are all checked at destination', () => {
+    const layer0 = basePlank({ id: 'l0', layer: 0, x: 200, y: 180, holeLocalOffsets: [{ x: 0, y: 0 }] });
+    const layer2 = basePlank({ id: 'l2', layer: 2, x: 200, y: 180, holeLocalOffsets: [] });
+    assert.equal(isSocketObstructed({ x: 200, y: 180 }, [layer0, layer2]), true);
+  });
+
+  it('K: Valid destination remains valid after 180ms flight if still unobstructed', () => {
+    const plank = basePlank({ x: 200, y: 180 });
+    const target = { x: 250, y: 180 }; // aligns with +50 hole
+    assert.equal(isSocketObstructed(target, [plank]), false);
+    // Slight 2px wobble during flight still leaves 2 + 6 = 8 <= 9px clearance
+    const wobbled = { ...plank, x: 202 };
+    assert.equal(isSocketObstructed(target, [wobbled]), false);
+  });
+
+  it('L: Destination becoming obstructed during flight is rejected at arrival validation', () => {
+    const plank = basePlank({ x: 200, y: 240, holeLocalOffsets: [] });
+    const target = { x: 200, y: 180 };
+    assert.equal(isSocketObstructed(target, [plank]), false);
+    // Swung into target during 180ms flight
+    const swungAtArrival = { ...plank, x: 200, y: 180 };
+    assert.equal(isSocketObstructed(target, [swungAtArrival]), true);
+  });
+
+  it('Trajectory: isScrewPathObstructed still detects swept path obstruction and hole clearance', () => {
     const blocker = basePlank({ x: 200, y: 180, holeLocalOffsets: [] });
     assert.equal(isScrewPathObstructed({ x: 200, y: 100 }, { x: 200, y: 260 }, [blocker]), true);
-  });
-
-  it('E: Screw path passing through aligned genuine holes is allowed', () => {
-    const p1 = basePlank({ x: 200, y: 180, layer: 0, holeLocalOffsets: [{ x: 0, y: 0 }] });
-    const p2 = basePlank({ id: 'p2', x: 200, y: 180, layer: 1, holeLocalOffsets: [{ x: 0, y: 0 }] });
-    assert.equal(isScrewPathObstructed({ x: 200, y: 180 }, { x: 200, y: 180 }, [p1, p2]), false);
-  });
-
-  it('F & G: Swinging plank entering a destination blocks it; leaving restores availability', () => {
-    const swinging = basePlank({ x: 200, y: 180, holeLocalOffsets: [{ x: -50, y: 0 }] });
-    const dest = { x: 240, y: 180 };
-    assert.equal(isSocketObstructed(dest, [swinging]), true);
-    const swungAway = { ...swinging, angle: Math.PI / 2 };
-    assert.equal(isSocketObstructed(dest, [swungAway]), false);
-  });
-
-  it('H & I: Invalid placement leaves state unchanged; valid placement is unobstructed', () => {
-    const plank = basePlank();
-    assert.equal(isSocketObstructed({ x: 200, y: 180 }, [plank]), true);
-    assert.equal(isSocketObstructed({ x: 250, y: 180 }, [plank]), false);
-  });
-
-  it('J: Planks on different layers both obstruct solid intersections and allow aligned holes', () => {
-    const lower = basePlank({ id: 'low', layer: 0, x: 200, y: 180, holeLocalOffsets: [{ x: 0, y: 0 }] });
-    const upper = basePlank({ id: 'high', layer: 2, x: 200, y: 180, holeLocalOffsets: [] });
-    assert.equal(isSocketObstructed({ x: 200, y: 180 }, [lower, upper]), true);
-  });
-
-  it('K: Plank swinging into screw trajectory during animation blocks the swept segment', () => {
-    const from = { x: 150, y: 180 };
-    const to = { x: 250, y: 180 };
-    const plankBeforeSwing = basePlank({ x: 200, y: 240, holeLocalOffsets: [] });
-    assert.equal(isScrewPathObstructed(from, to, [plankBeforeSwing]), false);
-    const plankSwungIntoPath = basePlank({ x: 200, y: 180, holeLocalOffsets: [] });
-    assert.equal(isScrewPathObstructed(from, to, [plankSwungIntoPath]), true);
-  });
-
-  it('L: Screw crossing a plank through a genuine hole is allowed', () => {
-    const plankWithHole = basePlank({
-      x: 200,
-      y: 180,
-      width: 12,
-      holeLocalOffsets: [{ x: 0, y: 0 }],
-      holeRadius: 12,
-    });
-    assert.equal(
-      isScrewPathObstructed({ x: 196, y: 180 }, { x: 204, y: 180 }, [plankWithHole]),
-      false
-    );
+    const smallBridge = basePlank({ x: 200, y: 180, holeLocalOffsets: [{ x: 0, y: 0 }], holeRadius: 12 });
+    assert.equal(isScrewPathObstructed({ x: 196, y: 180 }, { x: 204, y: 180 }, [smallBridge]), false);
   });
 });
