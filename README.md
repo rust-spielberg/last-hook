@@ -2,7 +2,7 @@
 
 **Last Hook** is a daily joinery and physics puzzle built natively for Reddit with **Devvit Web**, **Three.js**, **Matter.js**, **React**, and **Redis**. Every UTC day generates three fresh, deterministic boards—**Easy**, **Medium**, and **Hard**—where players lift brass pins and relocate them into unobstructed open sockets so overlapping wooden plates swing under gravity and drop free from the board.
 
-![Last Hook Banner](YOUR_BANNER_IMAGE_URL_HERE)
+![Last Hook Banner](images/poster.png)
 
 ---
 
