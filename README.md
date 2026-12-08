@@ -58,6 +58,10 @@ Each UTC day (`YYYY-MM-DD`) deterministically seeds three distinct difficulty ti
 
 ---
 
+🎮 **[Play Last Hook Live on Reddit →](https://www.reddit.com/r/last_hook_dev/)**
+
+---
+
 ## 🛠️ Local Development
 
 ```sh
