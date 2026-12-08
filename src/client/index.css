@@ -191,7 +191,7 @@ button:focus-visible { outline: 2px solid #f1cf8b; outline-offset: 2px; }
   padding-top: 8px;
   border-top: 1px solid rgba(208, 166, 102, .23);
 }
-.action-bar p { overflow: hidden; margin: 0; color: #a88d6c; font: 10px Arial, sans-serif; text-overflow: ellipsis; white-space: nowrap; }
+.action-bar p { flex: 1; min-width: 0; overflow: hidden; margin: 0; color: #a88d6c; font: 10px Arial, sans-serif; text-overflow: ellipsis; white-space: nowrap; }
 .action-bar > div { display: flex; gap: 7px; }
 .action-bar button {
   padding: 7px 12px;
@@ -235,6 +235,9 @@ button:focus-visible { outline: 2px solid #f1cf8b; outline-offset: 2px; }
 .leaderboard-tabs { display: flex; flex-wrap: wrap; gap: 5px; padding-bottom: 11px; border-bottom: 1px solid rgba(208, 166, 102, .22); }
 .leaderboard-tabs button { padding: 6px 8px; border: 1px solid transparent; border-radius: 5px; color: #ae9677; background: transparent; cursor: pointer; font: 9px Arial, sans-serif; }
 .leaderboard-tabs button.selected { border-color: rgba(202, 160, 96, .4); color: #f0d7a8; background: rgba(149, 101, 48, .25); }
+.leaderboard-scorecard-button { display: block; margin: -7px 0 11px auto; padding: 7px 10px; border: 1px solid rgba(213, 171, 104, .42); border-radius: 6px; color: #e8c98f; background: rgba(90, 61, 35, .5); cursor: pointer; font: 700 10px Arial, sans-serif; }
+.leaderboard-scorecard-button:hover:not(:disabled) { background: rgba(147, 98, 48, .45); }
+.leaderboard-scorecard-button:disabled { opacity: .45; cursor: default; }
 .leaderboard-list { max-height: 275px; min-height: 90px; overflow: auto; }
 .leaderboard-row { display: grid; grid-template-columns: 30px 1fr 54px auto; align-items: center; gap: 8px; padding: 9px 2px; border-bottom: 1px solid rgba(208, 166, 102, .12); font: 11px Arial, sans-serif; }
 .rank { color: #c49a5e; font: 700 10px Georgia, serif; }
@@ -263,7 +266,44 @@ button:focus-visible { outline: 2px solid #f1cf8b; outline-offset: 2px; }
 .share-button { width: 100%; padding: 11px; border: 1px solid #d5ab68; border-radius: 7px; color: #382412; background: linear-gradient(#f0d08d, #c08b46); box-shadow: inset 0 1px rgba(255,255,255,.5); cursor: pointer; font: 700 12px Arial, sans-serif; }
 .share-button:hover { filter: brightness(1.08); }
 .share-status { margin: 9px 0 0; color: #d3b37e; font: 10px Arial, sans-serif; }
-.text-button { margin-top: 10px; border: 0; color: #b49b78; background: transparent; cursor: pointer; font: 10px Arial, sans-serif; }
+.victory-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.victory-actions button { min-height: 40px; border: 1px solid rgba(213, 171, 104, .6); border-radius: 7px; cursor: pointer; font: 700 11px Arial, sans-serif; }
+.victory-secondary { color: #e2c99e; background: linear-gradient(#4b3628, #342319); }
+.victory-primary { color: #382412; background: linear-gradient(#f0d08d, #c08b46); }
+.scorecard-overlay { position: absolute; z-index: 2; inset: 0; display: grid; place-items: center; padding: 10px; overflow: auto; border-radius: inherit; background: rgba(12, 8, 5, .84); backdrop-filter: blur(5px); }
+.scorecard-card { position: relative; width: min(100%, 350px); max-height: 100%; overflow: auto; padding: 17px; border: 1px solid #bd9050; border-radius: 12px; color: #f0dfbf; background: radial-gradient(ellipse at 50% 0%, rgba(218, 165, 83, .2), transparent 45%), linear-gradient(145deg, #412b1c, #21160f 75%); box-shadow: inset 0 1px rgba(255,255,255,.12), 0 12px 32px rgba(0,0,0,.55); animation: scorecard-reveal .48s cubic-bezier(.2,.8,.2,1) both; }
+.scorecard-art { position: relative; height: 78px; margin: 0 24px 5px; overflow: hidden; perspective: 360px; }
+.scorecard-plank { position: absolute; left: 50%; top: 50%; width: 76%; height: 24px; border: 1px solid #d9ad68; border-radius: 6px; background: linear-gradient(180deg, #d3a15d, #87542f 45%, #4b2d1b); box-shadow: 0 5px 8px rgba(0,0,0,.38), inset 0 1px rgba(255,239,201,.55); }
+.scorecard-plank::before, .scorecard-plank::after { position: absolute; top: 50%; width: 10px; height: 10px; border: 2px solid #f4d18c; border-radius: 50%; background: #372315; box-shadow: 0 0 7px rgba(255,205,103,.45); content: ''; transform: translateY(-50%); }
+.scorecard-plank::before { left: 8px; }
+.scorecard-plank::after { right: 8px; }
+.scorecard-plank-back { transform: translate(-50%, -50%) rotate(-14deg) scaleX(.45); animation: scorecard-plank-open .56s .08s ease-out both; }
+.scorecard-plank-front { transform: translate(-50%, -50%) rotate(14deg) scaleX(.45); animation: scorecard-plank-open .56s .16s ease-out both; }
+.scorecard-screw { position: absolute; left: 50%; top: 50%; display: grid; width: 23px; height: 23px; place-items: center; border: 2px solid #f4d18c; border-radius: 50%; color: #5e3d1d; background: radial-gradient(circle at 35% 30%, #fff0bf, #c18a3e 68%, #63401f); box-shadow: 0 0 0 4px rgba(236,183,88,.12), 0 0 16px rgba(255,207,106,.7); font-size: 13px; transform: translate(-50%, -50%); animation: scorecard-screw-turn .8s .25s cubic-bezier(.2,.7,.2,1) both; }
+.scorecard-glint { position: absolute; inset: 0; background: linear-gradient(110deg, transparent 25%, rgba(255,229,162,.34) 46%, transparent 63%); transform: translateX(-130%); animation: scorecard-glint 1s .35s ease-out both; }
+.scorecard-heading { position: relative; text-align: center; }
+.scorecard-heading .eyebrow { margin: 3px 0 4px; color: #d5b477; font-size: 8px; letter-spacing: .15em; }
+.scorecard-heading h2 { overflow: hidden; margin: 0; color: #f2dfbb; font: 700 20px Georgia, serif; text-overflow: ellipsis; white-space: nowrap; }
+.scorecard-heading > span { color: #ad9068; font: 9px Arial, sans-serif; letter-spacing: .08em; }
+.scorecard-results { display: grid; gap: 6px; margin-top: 13px; }
+.scorecard-result { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid rgba(204,160,96,.2); border-radius: 6px; background: rgba(11,7,4,.28); opacity: 0; animation: scorecard-row-in .35s ease-out forwards; }
+.scorecard-result > span { color: #d6bb8d; font: 700 9px Arial, sans-serif; letter-spacing: .08em; }
+.scorecard-result strong { color: #f2d69d; font: 700 13px Arial, sans-serif; }
+.scorecard-result small { color: #a58a67; font: 9px Arial, sans-serif; }
+.scorecard-total { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 10px; padding: 9px 10px; border-top: 1px solid rgba(213,171,104,.35); border-bottom: 1px solid rgba(213,171,104,.2); }
+.scorecard-total > span { color: #c5a36e; font: 700 8px Arial, sans-serif; letter-spacing: .1em; }
+.scorecard-total strong { color: #f5d996; font: 700 15px Georgia, serif; }
+.scorecard-total small { color: #a58a67; font: 9px Arial, sans-serif; }
+.scorecard-invite { margin: 10px 0; color: #c9b18b; font: 10px Arial, sans-serif; text-align: center; }
+.scorecard-card .share-button:disabled { opacity: .48; cursor: default; filter: saturate(.5); }
+@keyframes scorecard-reveal { from { opacity: 0; transform: translateY(12px) scale(.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes scorecard-plank-open { from { opacity: .45; transform: translate(-50%, -50%) rotate(0) scaleX(.2); } to { opacity: 1; } }
+@keyframes scorecard-screw-turn { from { opacity: 0; transform: translate(-50%, -50%) rotate(-220deg) scale(.65); } to { opacity: 1; transform: translate(-50%, -50%) rotate(0) scale(1); } }
+@keyframes scorecard-glint { from { transform: translateX(-130%); } to { transform: translateX(130%); } }
+@keyframes scorecard-row-in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .scorecard-card, .scorecard-plank, .scorecard-screw, .scorecard-glint, .scorecard-result { animation: none !important; opacity: 1; transform: none; }
+}
 
 @media (max-width: 700px) {
   .game-shell { gap: 8px; padding: 10px 10px 9px; }
@@ -282,8 +322,9 @@ button:focus-visible { outline: 2px solid #f1cf8b; outline-offset: 2px; }
   .board-instruction { font-size: 9px; }
   .canvas-frame { padding: 5px; }
   .board-legend { gap: 9px; font-size: 8px; }
-  .action-bar p { max-width: 48%; font-size: 9px; }
-  .action-bar button { padding: 7px 9px; }
+  .action-bar p { font-size: 9px; }
+  .action-bar > div { gap: 4px; }
+  .action-bar button { padding: 7px 7px; font-size: 9px; }
 }
 
 @media (max-height: 470px) {

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isLeaderboardResponse, type Difficulty, type LeaderboardEntry, type LeaderboardResponse, type PinState, type Puzzle } from '../shared/types';
-import { generateDailyPuzzles, getTodayUtcDateKey } from '../shared/puzzleGenerator';
+import { generateDailyPuzzles } from '../shared/puzzleGenerator';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { PuzzleCanvas } from './components/PuzzleCanvas';
 import { TopHud } from './components/TopHud';
 import { VictoryModal } from './components/VictoryModal';
+import { usePuzzlePostDate } from './hooks/usePuzzlePostDate';
 import { sound } from './utils/sound';
 
 const initialPins = (puzzle: Puzzle): PinState[] => {
@@ -27,8 +28,28 @@ const emptyCompletion = (): Record<Difficulty, boolean> => ({
   HARD: false,
 });
 
+type MoveSnapshot = {
+  pins: PinState[];
+  clearedPieceIds: string[];
+  moves: number;
+  startedAt: number | null;
+  elapsedMs: number;
+};
+
 export const App = () => {
-  const dateKey = getTodayUtcDateKey();
+  const { dateKey, error } = usePuzzlePostDate();
+  if (!dateKey) {
+    return (
+      <main className="game-shell" aria-busy={!error}>
+        <p role={error ? 'alert' : 'status'}>{error || 'Loading this post’s puzzle…'}</p>
+        {error && <button onClick={() => window.location.reload()} type="button">Retry</button>}
+      </main>
+    );
+  }
+  return <DailyGame dateKey={dateKey} />;
+};
+
+const DailyGame = ({ dateKey }: { dateKey: string }) => {
   const puzzles = useMemo(() => generateDailyPuzzles(dateKey), [dateKey]);
   const [difficulty, setDifficulty] = useState<Difficulty>('EASY');
   const puzzle = puzzles[difficulty];
@@ -36,13 +57,8 @@ export const App = () => {
   const [clearedPieceIds, setClearedPieceIds] = useState<string[]>([]);
   const clearedPieceIdsRef = useRef(clearedPieceIds);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
-  const [moveHistory, setMoveHistory] = useState<Array<{
-    pins: PinState[];
-    clearedPieceIds: string[];
-    moves: number;
-    startedAt: number | null;
-    elapsedMs: number;
-  }>>([]);
+  const [moveHistory, setMoveHistory] = useState<MoveSnapshot[]>([]);
+  const [redoHistory, setRedoHistory] = useState<MoveSnapshot[]>([]);
   const [boardVersion, setBoardVersion] = useState(0);
   const [moves, setMoves] = useState(0);
   const [startedAt, setStartedAt] = useState<number | null>(null);
@@ -59,13 +75,13 @@ export const App = () => {
   const refreshLeaderboard = useCallback(async (): Promise<LeaderboardResponse | null> => {
     try {
       const response = await fetch('/api/leaderboard');
-      if (!response.ok) throw new Error('Could not load today’s leaderboard.');
+      if (!response.ok) throw new Error('Could not load this post’s leaderboard.');
       const payload: unknown = await response.json();
       if (!isLeaderboardResponse(payload)) throw new Error('Leaderboard response was invalid.');
       setLeaderboard(payload);
       return payload;
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Could not load today’s leaderboard.';
+      const message = error instanceof Error ? error.message : 'Could not load this post’s leaderboard.';
       setSubmissionStatus(message);
       return null;
     }
@@ -127,6 +143,7 @@ export const App = () => {
     setClearedPieceIds([]);
     setSelectedPinId(null);
     setMoveHistory([]);
+    setRedoHistory([]);
     setMoves(0);
     setStartedAt(null);
     setElapsedMs(0);
@@ -142,6 +159,7 @@ export const App = () => {
     setClearedPieceIds([]);
     setSelectedPinId(null);
     setMoveHistory([]);
+    setRedoHistory([]);
     setMoves(0);
     setStartedAt(null);
     setElapsedMs(0);
@@ -158,6 +176,7 @@ export const App = () => {
     if (!previous) return;
     const historyRest = moveHistory.slice(0, -1);
     setMoveHistory(historyRest);
+    setRedoHistory((history) => [...history, { pins, clearedPieceIds, moves, startedAt, elapsedMs }]);
     setPins(previous.pins);
     setMoves(previous.moves);
     setClearedPieceIds(previous.clearedPieceIds);
@@ -170,9 +189,27 @@ export const App = () => {
     setBoardVersion((version) => version + 1);
   };
 
+  const redo = () => {
+    const next = redoHistory.at(-1);
+    if (!next) return;
+    setRedoHistory((history) => history.slice(0, -1));
+    setMoveHistory((history) => [...history, { pins, clearedPieceIds, moves, startedAt, elapsedMs }]);
+    setPins(next.pins);
+    setClearedPieceIds(next.clearedPieceIds);
+    setMoves(next.moves);
+    setStartedAt(next.startedAt);
+    setElapsedMs(next.elapsedMs);
+    setSelectedPinId(null);
+    setSolved(false);
+    setDeadlocked(false);
+    setFinishedEntry(null);
+    setBoardVersion((version) => version + 1);
+  };
+
   const dropPin = (socketId: string) => {
     if (!selectedPinId || pins.some((pin) => pin.socketId === socketId)) return;
     setMoveHistory((history) => [...history, { pins, clearedPieceIds, moves, startedAt, elapsedMs }]);
+    setRedoHistory([]);
     setPins((current) =>
       current.map((pin) => pin.id === selectedPinId ? { ...pin, pieceIds: [], socketId } : pin)
     );
@@ -259,6 +296,7 @@ export const App = () => {
         <p>{submissionStatus || (solved ? 'A fine piece of work.' : 'Unhook every plate without jamming the board.')}</p>
         <div>
           <button disabled={moveHistory.length === 0 || solved} onClick={undo} type="button">↶ Undo</button>
+          <button disabled={redoHistory.length === 0 || solved} onClick={redo} type="button">↷ Redo</button>
           <button onClick={restart} type="button">↻ Restart</button>
         </div>
       </footer>
@@ -269,7 +307,11 @@ export const App = () => {
           difficulty={difficulty}
           moves={moves}
           entry={finishedEntry}
-          onClose={() => setSolved(false)}
+          onLeaderboard={() => {
+            setSolved(false);
+            setShowLeaderboard(true);
+          }}
+          onPlayAgain={restart}
           onShare={() => void shareScore()}
           shareStatus={shareStatus}
           streak={currentStreak}

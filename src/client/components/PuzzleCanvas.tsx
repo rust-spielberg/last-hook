@@ -35,8 +35,8 @@ const SNAP_TOLERANCE = 15;
 const PLANK_DEPTH = 8;
 const WOOD_TONES = [0xe2b878, 0xc58a57, 0x9c6946, 0xf0d09b, 0x81583e] as const;
 const SCREW_REST_Z = 52;
-const SCREW_SELECTED_Z = 58;
-const SCREW_FLIGHT_Z = 62;
+const SCREW_SELECTED_Z = 66;
+const SCREW_SELECTED_TILT = 0.66;
 const getPlankCategoryBit = (index: number): number => (1 << ((index % 29) + 2)) >>> 0;
 
 type PlankEntry = {
@@ -53,6 +53,7 @@ type ScrewFlight = {
   startedAt: number;
   durationMs: number;
   prevPos: { x: number; y: number };
+  startRotation: number;
 };
 
 type ScrewEntry = {
@@ -62,6 +63,32 @@ type ScrewEntry = {
   mesh: THREE.Group;
   ringMesh: THREE.Mesh;
   constraints: Matter.Constraint[];
+  unscrewStartedAt: number | null;
+  unscrewStartZ: number;
+  unscrewStartRotation: number;
+  lockingStartedAt: number | null;
+  lockingStartZ: number;
+  lockingStartRotation: number;
+};
+
+const createPhillipsRecessGeometry = (): THREE.ShapeGeometry => {
+  const halfArm = 2.65;
+  const halfWidth = 0.62;
+  const shape = new THREE.Shape();
+  shape.moveTo(-halfWidth, -halfArm);
+  shape.lineTo(halfWidth, -halfArm);
+  shape.lineTo(halfWidth, -halfWidth);
+  shape.lineTo(halfArm, -halfWidth);
+  shape.lineTo(halfArm, halfWidth);
+  shape.lineTo(halfWidth, halfWidth);
+  shape.lineTo(halfWidth, halfArm);
+  shape.lineTo(-halfWidth, halfArm);
+  shape.lineTo(-halfWidth, halfWidth);
+  shape.lineTo(-halfArm, halfWidth);
+  shape.lineTo(-halfArm, -halfWidth);
+  shape.lineTo(-halfWidth, -halfWidth);
+  shape.closePath();
+  return new THREE.ShapeGeometry(shape);
 };
 
 const createGrommetAssets = (outerRadius: number, ringWidth: number, depth: number) => {
@@ -388,7 +415,8 @@ export const PuzzleCanvas = ({
     (screw: ScrewEntry, targetSocket: PuzzleSocket, engine: Matter.Engine) => {
       const beforeCount = engine.world.constraints.length;
       screw.socketId = targetSocket.id;
-      screw.mesh.position.set(targetSocket.x, -targetSocket.y, SCREW_REST_Z);
+      const arrivalZ = screw.lockingStartedAt === null ? SCREW_REST_Z : screw.mesh.position.z;
+      screw.mesh.position.set(targetSocket.x, -targetSocket.y, arrivalZ);
       Matter.Body.setPosition(screw.body, { x: targetSocket.x, y: targetSocket.y });
       screw.body.collisionFilter.mask = PLANK_CATEGORY;
 
@@ -449,7 +477,6 @@ export const PuzzleCanvas = ({
         }
       }
       const isSelected = pin.id === selectedPinId;
-      screw.mesh.position.z = isSelected ? SCREW_SELECTED_Z : SCREW_REST_Z;
       screw.ringMesh.visible = isSelected;
     }
   }, [pins, clearedPieceIds, selectedPinId, puzzle, onPieceFall, onSocketDrop, attachScrewToSocket, detachScrewFromSocket]);
@@ -522,6 +549,26 @@ export const PuzzleCanvas = ({
       opacity: 0,
       depthWrite: false,
     });
+    const targetGlowGeo = new THREE.RingGeometry(9, 11.2, 40);
+    const targetRippleGeo = new THREE.RingGeometry(12, 13.6, 40);
+    const targetGlowMat = new THREE.MeshBasicMaterial({
+      color: 0xffd875,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const targetRippleMat = new THREE.MeshBasicMaterial({
+      color: 0xffedaf,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+      blending: THREE.AdditiveBlending,
+    });
     const nextSocketMeshes: THREE.Mesh[] = [];
     for (const socket of puzzle.sockets) {
       const mat = new THREE.MeshStandardMaterial({ color: 0x17120e, roughness: 0.6, metalness: 0.3 });
@@ -529,9 +576,18 @@ export const PuzzleCanvas = ({
       mesh.position.set(socket.x, -socket.y, -12);
       scene.add(mesh);
 
+      const glow = new THREE.Mesh(targetGlowGeo, targetGlowMat);
+      glow.position.set(socket.x, -socket.y, 42.2);
+      glow.visible = false;
+      scene.add(glow);
+      const ripple = new THREE.Mesh(targetRippleGeo, targetRippleMat);
+      ripple.position.set(socket.x, -socket.y, 42.4);
+      ripple.visible = false;
+      scene.add(ripple);
+
       const hitMesh = new THREE.Mesh(hitTargetGeo, hitTargetMat);
       hitMesh.position.set(socket.x, -socket.y, -10);
-      hitMesh.userData = { socketId: socket.id, visualMesh: mesh };
+      hitMesh.userData = { socketId: socket.id, visualMesh: mesh, glowMesh: glow, rippleMesh: ripple };
       scene.add(hitMesh);
       nextSocketMeshes.push(hitMesh);
     }
@@ -597,9 +653,20 @@ export const PuzzleCanvas = ({
     });
     planksRef.current = nextPlanks;
 
-    const screwHeadGeo = new THREE.CylinderGeometry(SCREW_HEAD_RADIUS, SCREW_HEAD_RADIUS, 4, 24);
+    const screwHeadGeo = new THREE.CylinderGeometry(SCREW_HEAD_RADIUS + 0.7, SCREW_HEAD_RADIUS + 0.3, 3.8, 32);
     screwHeadGeo.rotateX(Math.PI / 2);
-    const screwMat = new THREE.MeshStandardMaterial({ color: 0xd4a557, metalness: 0.85, roughness: 0.25 });
+    const screwCrownGeo = new THREE.CylinderGeometry(5.9, 6.45, 0.85, 32);
+    screwCrownGeo.rotateX(Math.PI / 2);
+    const screwRimGeo = new THREE.TorusGeometry(5.78, 0.42, 8, 32);
+    const screwShaftGeo = new THREE.CylinderGeometry(1.7, 2, 13, 16);
+    screwShaftGeo.rotateX(Math.PI / 2);
+    const screwThreadGeo = new THREE.TorusGeometry(2.05, 0.38, 6, 18);
+    const screwPhillipsGeo = createPhillipsRecessGeometry();
+    const screwMat = new THREE.MeshStandardMaterial({ color: 0xc9cbd0, metalness: 0.58, roughness: 0.3 });
+    const screwTopMat = new THREE.MeshStandardMaterial({ color: 0xf0e0bd, metalness: 0.62, roughness: 0.26 });
+    const screwThreadMat = new THREE.MeshStandardMaterial({ color: 0x9299a1, metalness: 0.56, roughness: 0.34 });
+    const screwRecessMat = new THREE.MeshStandardMaterial({ color: 0x352a1e, metalness: 0.42, roughness: 0.62, side: THREE.DoubleSide });
+    const screwRimMat = new THREE.MeshStandardMaterial({ color: 0xffefca, metalness: 0.56, roughness: 0.24 });
     const ringGeo = new THREE.RingGeometry(9, 12, 24);
     const ringMat = new THREE.MeshBasicMaterial({ color: 0xffe39e, side: THREE.DoubleSide });
 
@@ -619,10 +686,24 @@ export const PuzzleCanvas = ({
 
       const group = new THREE.Group();
       const head = new THREE.Mesh(screwHeadGeo, screwMat);
+      const crown = new THREE.Mesh(screwCrownGeo, screwTopMat);
+      crown.position.z = 1.85;
+      const rim = new THREE.Mesh(screwRimGeo, screwRimMat);
+      rim.position.z = 2.02;
+      const recess = new THREE.Mesh(screwPhillipsGeo, screwRecessMat);
+      recess.position.z = 2.29;
+      const shaft = new THREE.Mesh(screwShaftGeo, screwThreadMat);
+      shaft.position.z = -7.4;
+      const threads = new THREE.Group();
+      for (let threadIndex = 0; threadIndex < 5; threadIndex += 1) {
+        const thread = new THREE.Mesh(screwThreadGeo, screwTopMat);
+        thread.position.z = -3.5 - threadIndex * 2.1;
+        threads.add(thread);
+      }
       const ring = new THREE.Mesh(ringGeo, ringMat);
       ring.position.z = 2.5;
       ring.visible = pin.id === selectedRef.current;
-      group.add(head, ring);
+      group.add(shaft, threads, head, crown, rim, recess, ring);
       group.position.set(socket.x, -socket.y, pin.id === selectedRef.current ? SCREW_SELECTED_Z : SCREW_REST_Z);
       scene.add(group);
 
@@ -633,6 +714,12 @@ export const PuzzleCanvas = ({
         mesh: group,
         ringMesh: ring,
         constraints: [],
+        unscrewStartedAt: null,
+        unscrewStartZ: SCREW_REST_Z,
+        unscrewStartRotation: 0,
+        lockingStartedAt: null,
+        lockingStartZ: SCREW_REST_Z,
+        lockingStartRotation: 0,
       };
       attachScrewToSocket(entry, socket, engine);
       nextScrews.set(pin.id, entry);
@@ -682,27 +769,83 @@ export const PuzzleCanvas = ({
         }
       }
 
+      const flyingPinId = flightRef.current?.pinId;
+      for (const screw of screwsRef.current.values()) {
+        if (screw.pinId === flyingPinId) continue;
+        if (screw.unscrewStartedAt !== null) {
+          const progress = Math.min(1, (now - screw.unscrewStartedAt) / 520);
+          const eased = 1 - Math.pow(1 - progress, 3);
+          screw.mesh.position.z = screw.unscrewStartZ + (SCREW_SELECTED_Z - screw.unscrewStartZ) * eased;
+          screw.mesh.rotation.z = screw.unscrewStartRotation + Math.PI * 4 * eased;
+          screw.mesh.rotation.x = SCREW_SELECTED_TILT * eased;
+          if (progress >= 1) {
+            screw.unscrewStartedAt = null;
+            screw.mesh.position.z = SCREW_SELECTED_Z;
+            screw.mesh.rotation.z = screw.unscrewStartRotation + Math.PI * 4;
+            screw.mesh.rotation.x = SCREW_SELECTED_TILT;
+          }
+        } else if (screw.lockingStartedAt !== null) {
+          const progress = Math.min(1, (now - screw.lockingStartedAt) / 300);
+          const eased = progress * progress * (3 - 2 * progress);
+          screw.mesh.position.z = screw.lockingStartZ + (SCREW_REST_Z - screw.lockingStartZ) * eased;
+          screw.mesh.rotation.z = screw.lockingStartRotation - Math.PI * 3 * eased;
+          screw.mesh.rotation.x = SCREW_SELECTED_TILT * (1 - eased);
+          if (progress >= 1) {
+            screw.lockingStartedAt = null;
+            screw.mesh.position.z = SCREW_REST_Z;
+            screw.mesh.rotation.set(0, 0, 0);
+          }
+        } else if (selectedRef.current === screw.pinId) {
+          screw.mesh.position.z = SCREW_SELECTED_Z;
+          screw.mesh.rotation.x = SCREW_SELECTED_TILT;
+        } else {
+          screw.mesh.position.z = SCREW_REST_Z;
+          screw.mesh.rotation.set(0, 0, 0);
+        }
+      }
+
       const occupied = new Set(pinsRef.current.map((pin) => pin.socketId));
       const hasSelection = selectedRef.current !== null;
       for (const mesh of socketMeshesRef.current) {
         const socketId = mesh.userData.socketId as string;
         const visualMesh = (mesh.userData.visualMesh as THREE.Mesh | undefined) ?? mesh;
+        const glowMesh = mesh.userData.glowMesh as THREE.Mesh | undefined;
+        const rippleMesh = mesh.userData.rippleMesh as THREE.Mesh | undefined;
         const pulseStart = blockedPulseRef.current.get(socketId);
         const mat = visualMesh.material as THREE.MeshStandardMaterial;
         if (pulseStart !== undefined && now - pulseStart < 350) {
           mat.color.setHex(0xb83b3b);
           mat.emissive.setHex(0x3a0e0e);
+          if (glowMesh) glowMesh.visible = false;
+          if (rippleMesh) rippleMesh.visible = false;
         } else {
           blockedPulseRef.current.delete(socketId);
           const socket = puzzleRef.current.sockets.find((s) => s.id === socketId);
           const isValidTarget =
             hasSelection && socket !== undefined && !occupied.has(socketId) && !isSocketBlocked(socket);
           if (isValidTarget) {
-            mat.color.setHex(0xf0d69d);
-            mat.emissive.setHex(0x6e4f1d);
+            const pulse = (Math.sin(now * 0.012) + 1) / 2;
+            mat.color.setHex(0xf4d78e);
+            mat.emissive.setHex(0xb3771d);
+            mat.emissiveIntensity = 0.35 + pulse * 0.6;
+            if (glowMesh) {
+              glowMesh.visible = true;
+              glowMesh.material = targetGlowMat;
+              targetGlowMat.opacity = 0.22 + pulse * 0.38;
+              glowMesh.scale.setScalar(0.94 + pulse * 0.12);
+            }
+            if (rippleMesh) {
+              rippleMesh.visible = true;
+              rippleMesh.material = targetRippleMat;
+              targetRippleMat.opacity = 0.09 + pulse * 0.2;
+              rippleMesh.scale.setScalar(1.02 + pulse * 0.16);
+            }
           } else {
             mat.color.setHex(0x17120e);
             mat.emissive.setHex(0x000000);
+            mat.emissiveIntensity = 1;
+            if (glowMesh) glowMesh.visible = false;
+            if (rippleMesh) rippleMesh.visible = false;
           }
         }
       }
@@ -711,14 +854,16 @@ export const PuzzleCanvas = ({
       if (flight) {
         const screw = screwsRef.current.get(flight.pinId);
         const t = Math.min(1, (now - flight.startedAt) / flight.durationMs);
+        const eased = t * t * (3 - 2 * t);
         const currPos = {
-          x: flight.fromSocket.x + (flight.toSocket.x - flight.fromSocket.x) * t,
-          y: flight.fromSocket.y + (flight.toSocket.y - flight.fromSocket.y) * t,
+          x: flight.fromSocket.x + (flight.toSocket.x - flight.fromSocket.x) * eased,
+          y: flight.fromSocket.y + (flight.toSocket.y - flight.fromSocket.y) * eased,
         };
         if (t < 1) {
           flight.prevPos = currPos;
           if (screw) {
-            screw.mesh.position.set(currPos.x, -currPos.y, SCREW_FLIGHT_Z);
+            screw.mesh.position.set(currPos.x, -currPos.y, SCREW_SELECTED_Z + Math.sin(Math.PI * t) * 16);
+            screw.mesh.rotation.set(SCREW_SELECTED_TILT + Math.sin(Math.PI * t) * 0.14, 0, flight.startRotation + Math.PI * 3 * eased);
           }
           console.info('[LastHook] flight progress', {
             pinId: flight.pinId,
@@ -754,7 +899,10 @@ export const PuzzleCanvas = ({
               toSocketId: flight.toSocket.id,
             });
             if (screw) {
-              screw.mesh.position.set(flight.fromSocket.x, -flight.fromSocket.y, SCREW_REST_Z);
+              screw.unscrewStartedAt = null;
+              screw.lockingStartedAt = null;
+              screw.mesh.position.set(flight.fromSocket.x, -flight.fromSocket.y, SCREW_SELECTED_Z);
+              screw.mesh.rotation.set(SCREW_SELECTED_TILT, 0, flight.startRotation);
               screw.ringMesh.visible = false;
             }
             blockedPulseRef.current.set(flight.toSocket.id, now);
@@ -764,6 +912,12 @@ export const PuzzleCanvas = ({
               pinId: flight.pinId,
               toSocketId: flight.toSocket.id,
             });
+            if (screw) {
+              screw.mesh.position.set(flight.toSocket.x, -flight.toSocket.y, SCREW_SELECTED_Z);
+              screw.lockingStartedAt = now;
+              screw.lockingStartZ = screw.mesh.position.z;
+              screw.lockingStartRotation = screw.mesh.rotation.z;
+            }
             sound.play('lock');
             onSocketDropRef.current(flight.toSocket.id);
           }
@@ -783,6 +937,10 @@ export const PuzzleCanvas = ({
       boardTexture.dispose();
       boardMat.dispose();
       boardEdgeMat.dispose();
+      targetGlowGeo.dispose();
+      targetRippleGeo.dispose();
+      targetGlowMat.dispose();
+      targetRippleMat.dispose();
       grommetAssets.geometry.dispose();
       grommetAssets.material.dispose();
       grommetAssets.flangeGeometry.dispose();
@@ -791,6 +949,19 @@ export const PuzzleCanvas = ({
       edgeMaterials.forEach((material) => material.dispose());
       woodGrainTexture.dispose();
       woodBumpTexture.dispose();
+      screwHeadGeo.dispose();
+      screwCrownGeo.dispose();
+      screwRimGeo.dispose();
+      screwShaftGeo.dispose();
+      screwThreadGeo.dispose();
+      screwPhillipsGeo.dispose();
+      screwMat.dispose();
+      screwTopMat.dispose();
+      screwThreadMat.dispose();
+      screwRecessMat.dispose();
+      screwRimMat.dispose();
+      ringGeo.dispose();
+      ringMat.dispose();
       engineRef.current = null;
       planksRef.current.clear();
       screwsRef.current.clear();
@@ -851,6 +1022,13 @@ export const PuzzleCanvas = ({
     if (flightRef.current) return;
     if (pin) {
       console.info('[LastHook] screw selected', { pinId: pin.id, socketId: pin.socketId });
+      const screw = screwsRef.current.get(pin.id);
+      if (screw) {
+        screw.unscrewStartedAt = performance.now();
+        screw.unscrewStartZ = screw.mesh.position.z;
+        screw.unscrewStartRotation = screw.mesh.rotation.z;
+        screw.lockingStartedAt = null;
+      }
       onPinSelect(pin.id);
       sound.play('lift');
       return;
@@ -894,9 +1072,12 @@ export const PuzzleCanvas = ({
           fromSocket,
           toSocket: targetSocket,
           startedAt: performance.now(),
-          durationMs: 180,
+          durationMs: 360,
           prevPos: { x: fromSocket.x, y: fromSocket.y },
+          startRotation: screwsRef.current.get(selectedPin.id)?.mesh.rotation.z ?? 0,
         };
+        const screw = screwsRef.current.get(selectedPin.id);
+        if (screw) screw.unscrewStartedAt = null;
       }
     }
   };

@@ -3,7 +3,7 @@ import './index.css';
 import { context, requestExpandedMode } from '@devvit/web/client';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { getTodayUtcDateKey } from '../shared/puzzleGenerator';
+import { usePuzzlePostDate } from './hooks/usePuzzlePostDate';
 
 const PREVIEW_SCREWS = [
   { x: 90, y: 46, selected: false },
@@ -26,7 +26,18 @@ const DIFFICULTY_TIERS = [
 ] as const;
 
 export const Splash = () => {
-  const todayUtc = getTodayUtcDateKey();
+  const { dateKey, error } = usePuzzlePostDate();
+  if (!dateKey) {
+    return (
+      <main className="splash-shell" aria-busy={!error}>
+        <div className="splash-stage">
+          <p role={error ? 'alert' : 'status'}>{error || 'Loading this post’s puzzle…'}</p>
+          {error && <button onClick={() => window.location.reload()} type="button">Retry</button>}
+        </div>
+      </main>
+    );
+  }
+  const todayUtc = dateKey;
 
   return (
     <main className="splash-shell">

@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { context, redis, reddit } from '@devvit/web/server';
 import { type Difficulty, type LeaderboardEntry, type LeaderboardResponse, type TierScore } from '../../shared/types';
 import { getTodayUtcDateKey, isDifficulty } from '../../shared/puzzleGenerator';
+import { resolvePostPuzzleDateKey } from '../../shared/postPuzzleDate';
 
 type TierName = 'easy' | 'medium' | 'hard';
 type TierData = { difficulty: Difficulty; key: TierName; times: Array<{ member: string; score: number }> };
@@ -26,6 +27,12 @@ const validMoves = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 10_000;
 
 const getUserId = (): string | null => context.userId ?? null;
+
+const getPostPuzzleDateKey = async (): Promise<string> => {
+  if (!context.postId) return getTodayUtcDateKey();
+  const post = await reddit.getPostById(context.postId);
+  return resolvePostPuzzleDateKey(await post.getPostData(), post.createdAt);
+};
 
 const getLeaderboard = async (dateKey: string, currentUserId: string | null): Promise<LeaderboardResponse> => {
   const [participants, ...tierRows] = await Promise.all([
@@ -140,9 +147,18 @@ const updateJourney = async (userId: string, dateKey: string): Promise<void> => 
 
 export const game = new Hono();
 
+game.get('/puzzle-context', async (c) => {
+  try {
+    return c.json({ dateKey: await getPostPuzzleDateKey() });
+  } catch (error) {
+    console.error('Puzzle post date lookup failed:', error);
+    return c.json({ error: 'Could not load this post’s puzzle date.' }, 500);
+  }
+});
+
 game.get('/leaderboard', async (c) => {
   try {
-    const result = await getLeaderboard(getTodayUtcDateKey(), getUserId());
+    const result = await getLeaderboard(await getPostPuzzleDateKey(), getUserId());
     return c.json(result);
   } catch (error) {
     console.error('Leaderboard retrieval failed:', error);
@@ -164,7 +180,7 @@ game.post('/submit-score', async (c) => {
   }
 
   try {
-    const dateKey = getTodayUtcDateKey();
+    const dateKey = await getPostPuzzleDateKey();
     const difficulty = payload.difficulty;
     const key = scoreKey(dateKey, difficulty);
     const existing = await redis.zScore(key, userId);
@@ -184,13 +200,14 @@ game.post('/submit-score', async (c) => {
       writes.push(redis.hSet(movesKey(dateKey, difficulty), { [userId]: String(bestMoves) }));
     }
     await Promise.all(writes);
-    await updateJourney(userId, dateKey);
+    const isCurrentDatePuzzle = dateKey === getTodayUtcDateKey();
+    if (isCurrentDatePuzzle) await updateJourney(userId, dateKey);
     const completedScores = await Promise.all(
       tierConfigs.map(({ difficulty: completedDifficulty }) =>
         redis.zScore(scoreKey(dateKey, completedDifficulty), userId)
       )
     );
-    if (completedScores.every((score) => score !== undefined)) {
+    if (isCurrentDatePuzzle && completedScores.every((score) => score !== undefined)) {
       await redis.hSet(journeyKey(userId), { trifectaDate: dateKey });
     }
     const leaderboard = await getLeaderboard(dateKey, userId);
@@ -212,7 +229,7 @@ game.post('/share-score', async (c) => {
   if (!userId) return c.json({ error: 'Sign in to share a scorecard.' }, 401);
   if (!context.postId) return c.json({ error: 'This scorecard needs to be shared from a puzzle post.' }, 400);
   try {
-    const dateKey = getTodayUtcDateKey();
+    const dateKey = await getPostPuzzleDateKey();
     const leaderboard = await getLeaderboard(dateKey, userId);
     const entry = leaderboard.currentUser;
     if (!entry) return c.json({ error: 'Complete a difficulty before sharing a scorecard.' }, 409);
@@ -220,7 +237,7 @@ game.post('/share-score', async (c) => {
       (Date.parse(`${dateKey}T00:00:00Z`) - Date.parse(`${dateKey.slice(0, 4)}-01-01T00:00:00Z`)) / 86_400_000
     ) + 1;
     const seconds = (value: TierScore) => value.timeMs === null ? '—' : `${(value.timeMs / 1000).toFixed(1)}s`;
-    const text = `🪝 Last Hook #${dayNumber} | ⏱️ ${entry.totalTimeMs === null ? 'Complete all 3 to rank' : `${seconds({ timeMs: entry.totalTimeMs, moves: entry.totalMoves })} combined · Rank #${entry.rank}`} | E: ${seconds(entry.easy)} (${entry.easy.moves ?? '—'} moves) • M: ${seconds(entry.medium)} (${entry.medium.moves ?? '—'} moves) • H: ${seconds(entry.hard)} (${entry.hard.moves ?? '—'} moves) | 🔥 ${entry.currentStreak}d Streak`;
+    const text = `🪝 Last Hook #${dayNumber} | ⏱️ ${entry.totalTimeMs === null ? 'Complete all 3 to rank' : `${seconds({ timeMs: entry.totalTimeMs, moves: entry.totalMoves })} combined · Rank #${entry.rank}`} | E: ${seconds(entry.easy)} (${entry.easy.moves ?? '—'} moves) • M: ${seconds(entry.medium)} (${entry.medium.moves ?? '—'} moves) • H: ${seconds(entry.hard)} (${entry.hard.moves ?? '—'} moves) | 🔥 ${entry.currentStreak}d Streak\n\n🎯 Try today’s puzzle in r/${context.subredditName} and see if you can beat my time!`;
     await reddit.submitComment({ id: context.postId, text, runAs: 'USER' });
     return c.json({ success: true });
   } catch (error) {

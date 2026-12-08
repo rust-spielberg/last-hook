@@ -9,7 +9,8 @@ type Props = {
   streak: number;
   onShare: () => void;
   shareStatus: string;
-  onClose: () => void;
+  onLeaderboard: () => void;
+  onPlayAgain: () => void;
 };
 
 const tierName = (difficulty: Difficulty): 'easy' | 'medium' | 'hard' => {
@@ -21,7 +22,7 @@ const tierName = (difficulty: Difficulty): 'easy' | 'medium' | 'hard' => {
 };
 
 export const VictoryModal = ({
-  difficulty, timeMs, moves, entry, combinedTimeMs, streak, onShare, shareStatus, onClose,
+  difficulty, timeMs, moves, entry, combinedTimeMs, streak, onShare, shareStatus, onLeaderboard, onPlayAgain,
 }: Props) => {
   const tier = entry?.[tierName(difficulty)];
   const personalBest = tier?.timeMs === timeMs && tier?.moves === moves;
@@ -38,7 +39,10 @@ export const VictoryModal = ({
         </div>
         <button className="share-button" onClick={onShare} type="button">🪝 Share to Comments</button>
         {shareStatus && <p className="share-status">{shareStatus}</p>}
-        <button className="text-button" onClick={onClose} type="button">Back to the board</button>
+        <div className="victory-actions">
+          <button className="victory-secondary" onClick={onLeaderboard} type="button">🏆 Leaderboard</button>
+          <button className="victory-primary" onClick={onPlayAgain} type="button">↻ Play Again</button>
+        </div>
       </section>
     </div>
   );

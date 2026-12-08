@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { isLeaderboardResponse, type Difficulty, type LeaderboardEntry, type LeaderboardResponse } from '../../shared/types';
+import { ScorecardModal } from './ScorecardModal';
 
 type BoardTab = 'OVERALL' | Difficulty;
 type Props = { onClose: () => void };
@@ -26,6 +27,7 @@ export const LeaderboardModal = ({ onClose }: Props) => {
   const [tab, setTab] = useState<BoardTab>('OVERALL');
   const [data, setData] = useState<LeaderboardResponse | null>(null);
   const [error, setError] = useState('');
+  const [showScorecard, setShowScorecard] = useState(false);
   useEffect(() => {
     let active = true;
     const load = async () => {
@@ -52,6 +54,7 @@ export const LeaderboardModal = ({ onClose }: Props) => {
       <section aria-label="Daily leaderboard" aria-modal="true" className="modal-card leaderboard-card" onClick={(event) => event.stopPropagation()} role="dialog">
         <button aria-label="Close leaderboard" className="modal-close" onClick={onClose} type="button">×</button>
         <p className="eyebrow">TODAY’S CRAFTSMEN</p><h2>Daily leaderboard</h2>
+        <button aria-haspopup="dialog" className="leaderboard-scorecard-button" disabled={!data} onClick={() => setShowScorecard(true)} type="button">✦ View My Scorecard</button>
         <div className="leaderboard-tabs">
           {tabs.map((item) => <button className={tab === item.key ? 'selected' : ''} key={item.key} onClick={() => setTab(item.key)} type="button">{item.label}</button>)}
         </div>
@@ -68,6 +71,9 @@ export const LeaderboardModal = ({ onClose }: Props) => {
           ))}
         </div>
         <p className="refresh-note">Fastest time ranks first; fewer moves break ties · refreshes every 15 seconds</p>
+        {showScorecard && data && (
+          <ScorecardModal dateKey={data.dateKey} entry={data.currentUser} onClose={() => setShowScorecard(false)} />
+        )}
       </section>
     </div>
   );

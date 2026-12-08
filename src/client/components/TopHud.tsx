@@ -50,7 +50,7 @@ export const TopHud = ({
         <div className="readout"><small>MOVES</small><strong>{moves}</strong></div>
         <div className="readout streak-readout"><small>STREAK</small><strong>🔥 {streak}</strong></div>
         <button className="icon-button" onClick={onLeaderboardOpen} title="Leaderboard" type="button">🏆</button>
-        <button className="icon-button" onClick={onMuteToggle} title={muted ? 'Unmute' : 'Mute'} type="button">{muted ? '◌' : '♪'}</button>
+        <button className="icon-button" onClick={onMuteToggle} title={muted ? 'Turn music and sound on' : 'Mute music and sound'} type="button">{muted ? '◌' : '♪'}</button>
       </div>
     </div>
   </header>
